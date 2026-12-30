@@ -13,6 +13,13 @@ export interface KotobaWord {
   examples: [string, string][]; // [jpWithRuby, idTranslation]
 }
 
+export interface QuizChoiceDetail {
+  no?: number;
+  word?: string;
+  reading?: string;
+  meaning?: string;
+}
+
 export interface QuizQuestion {
   section?: string;
   prompt: string;
@@ -20,7 +27,17 @@ export interface QuizQuestion {
   answer: number;
   translation?: string;
   explanation?: string;
-  word?: { no?: number; word?: string; reading?: string; meaning?: string };
+  explain?: string;
+  detailExplanation?: string;
+  tips?: string;
+  wrongReasons?: Record<string, string>;
+  distractorExplanations?: Record<string, string>;
+  choiceDetails?: (QuizChoiceDetail | null)[];
+  choiceTranslations?: string[];
+  answerTranslation?: string;
+  answerSummary?: string;
+  formedWord?: QuizChoiceDetail;
+  word?: QuizChoiceDetail;
   underline?: string | string[];
   day?: number;
   isAuto?: boolean;
@@ -47,6 +64,16 @@ export interface GrammarEntry {
   k?: string; // optional extra note
 }
 
+export interface BunpouQuizItem {
+  prompt: string;
+  choices: string[];
+  answer: number;
+  explanation: string;
+  translation?: string;
+  grammarId?: number;
+  mondai?: number;
+}
+
 export interface BunpouChapter {
   num: number;
   label: string; // "Bab 1" or "Bab 26"
@@ -54,22 +81,12 @@ export interface BunpouChapter {
   jpTitle: string;
   desc: string;
   grammarIds: number[];
-  shortQuiz: Array<{
-    prompt: string;
-    choices: string[];
-    answer: number;
-    explanation: string;
-    translation?: string;
-    mondai?: number;
-  }>;
-  simQuiz: Array<{
-    prompt: string;
-    choices: string[];
-    answer: number;
-    explanation: string;
-    translation?: string;
-    mondai?: number;
-  }>;
+  shortQuiz: BunpouQuizItem[];
+  simQuiz: BunpouQuizItem[];
+  simPassage?: {
+    text: string;
+    translation: string;
+  };
 }
 
 export interface BunpouDataset {

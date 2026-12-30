@@ -128,6 +128,191 @@ function extractQuizzes(s0, maxDay) {
   return { quizzes, mixQuizzes };
 }
 
+function evalObjectAfterAnchor(code, anchorRe, varName) {
+  const anchor = anchorRe.exec(code);
+  if (!anchor) return undefined;
+  const sub = code.slice(anchor.index);
+  const re = new RegExp(`(?:^|[;\\n{\\s])(?:const|let|var)\\s+${varName}\\s*=`);
+  const m = re.exec(sub);
+  if (!m) return undefined;
+  const expr = extractAssignedExpr(sub, m.index + m[0].length);
+  return vm.runInNewContext(`(${expr})`, {});
+}
+
+const KANJI_TIPS = {
+  奥: 'Ingat 奥（おく）sebagai bagian yang jauh di dalam atau paling belakang ruangan.',
+  薬: 'Perhatikan 艹 di bagian atas 薬 yang berkaitan dengan tumbuhan. Ingat 薬（くすり）= obat.',
+  穴: 'Bentuk 穴 menyerupai ruang di bawah atap. Ingat 穴（あな）= lubang.',
+  池: 'Kanji 池 memiliki 氵 yang berkaitan dengan air. Ingat 池（いけ）= kolam.',
+  雲: 'Pada kanji 雲 terdapat 雨 (hujan) di bagian atas. Ingat 雲（くも）= awan.',
+  箱: 'Kanji 箱 memiliki 竹 (bambu) di bagian atas. Ingat 箱（はこ）= kotak.',
+};
+
+function normalizeM5Key(value) {
+  return String(value ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[「」『』【】]/g, '')
+    .replace(/の使い方として最もよいものを選びなさい。?/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function cleanPromptText(raw) {
+  return String(raw || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeDictKeys(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    out[k] = v;
+    out[cleanPromptText(k)] = v;
+  }
+  return out;
+}
+
+function extractKotobaHelpers(scripts) {
+  const joined = scripts.join('\n');
+  return {
+    day1Mondai5Guide: evalVar(joined, 'day1Mondai5Guide') || {},
+    mondai4Detailed: normalizeDictKeys(evalVar(joined, 'mondai4Detailed') || {}),
+    mondai4Translations: normalizeDictKeys(evalVar(joined, 'mondai4Translations') || {}),
+    tqDict: normalizeDictKeys(
+      evalObjectAfterAnchor(joined, /function\s+translateQuestion\s*\(/, 'dict') || {}
+    ),
+    day2Explanations: normalizeDictKeys(
+      evalObjectAfterAnchor(joined, /function\s+day2ExplanationContext\s*\(/, 'explanations') || {}
+    ),
+  };
+}
+
+function enrichQuestion(q, helpers) {
+  const out = { ...q };
+  const section = String(out.section || '');
+  const cleanPrompt = cleanPromptText(out.prompt);
+  const { day1Mondai5Guide, mondai4Detailed, mondai4Translations, tqDict, day2Explanations } = helpers;
+
+  let m5Guide = null;
+  if (section.includes('用法')) {
+    const bold = String(out.prompt || '').match(/<(?:b|strong)[^>]*>(.*?)<\/(?:b|strong)>/i);
+    const quoted = String(out.prompt || '').match(/[「『](.+?)[」』]/);
+    const candidates = [
+      out.word && typeof out.word === 'object' ? out.word.word : out.word,
+      bold && bold[1],
+      quoted && quoted[1],
+      cleanPrompt,
+    ];
+    for (const c of candidates) {
+      const k = normalizeM5Key(c);
+      if (k && day1Mondai5Guide[k]) {
+        m5Guide = day1Mondai5Guide[k];
+        break;
+      }
+    }
+  }
+
+  const m4Guide = section.includes('言い換え類義') ? mondai4Detailed[cleanPrompt] || null : null;
+  const isSobaSynonym = section.includes('言い換え類義') && /そば/.test(cleanPrompt);
+
+  if (!out.translation) {
+    const tr =
+      (m4Guide && m4Guide.translation) ||
+      mondai4Translations[cleanPrompt] ||
+      (m5Guide && m5Guide.meaning) ||
+      tqDict[cleanPrompt] ||
+      '';
+    if (tr) out.translation = tr;
+  }
+
+  if (!out.explain) {
+    const exp = day2Explanations[cleanPrompt] || (m5Guide && m5Guide.meaning) || '';
+    if (exp) out.explain = exp;
+  }
+
+  if (!out.answerTranslation && m5Guide && m5Guide.answerTranslation) {
+    out.answerTranslation = m5Guide.answerTranslation;
+  }
+
+  if (!out.answerSummary) {
+    if (m4Guide && m4Guide.answer) {
+      out.answerSummary = m4Guide.answer;
+    } else if (isSobaSynonym && out.choices && out.choices[out.answer] === '近く') {
+      out.answerSummary = '近く（ちかく） artinya “dekat”.';
+    }
+  }
+
+  const hasWrongReasons = out.wrongReasons && Object.keys(out.wrongReasons).length > 0;
+  if (!hasWrongReasons) {
+    const srcWrong =
+      (m4Guide && m4Guide.wrong) ||
+      (m5Guide && m5Guide.wrong) ||
+      (isSobaSynonym
+        ? {
+            1: '遠く（とおく） berarti “jauh”.',
+            2: '奥（おく） berarti “bagian dalam” atau “bagian paling belakang”.',
+            3: '外（そと） berarti “luar”.',
+          }
+        : null);
+    if (srcWrong && Object.keys(srcWrong).length > 0) {
+      const normalized = {};
+      for (const [k, v] of Object.entries(srcWrong)) {
+        normalized[String(k)] = String(v);
+      }
+      out.wrongReasons = normalized;
+    }
+  }
+
+  if (!out.tips) {
+    const targetWord =
+      (out.word && typeof out.word === 'object' ? out.word.word : '') ||
+      ((String(out.prompt || '').match(/<u[^>]*>(.*?)<\/u>/i) || [])[1] || '');
+    const tip =
+      (m4Guide && m4Guide.tip) ||
+      (m5Guide && m5Guide.tip) ||
+      (isSobaSynonym
+        ? 'Ingat そば = dekat atau di sisi. Dalam kalimat 駅のそば, artinya berada di dekat stasiun. Jadi, padanan yang tepat adalah 近く（ちかく）。'
+        : '') ||
+      KANJI_TIPS[targetWord] ||
+      '';
+    if (tip) out.tips = tip;
+  }
+
+  return out;
+}
+
+function enrichKotobaQuizzes(quizzesMap, helpers) {
+  const out = {};
+  for (const [k, arr] of Object.entries(quizzesMap || {})) {
+    out[k] = (arr || []).map((q) => enrichQuestion(q, helpers));
+  }
+  return out;
+}
+
+function buildSimfRegex(simfMap) {
+  const keys = Object.keys(simfMap || {}).sort((a, b) => b.length - a.length);
+  if (!keys.length) return null;
+  return new RegExp(
+    keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+    'g'
+  );
+}
+
+function applySimFurigana(raw, simfRe, simfMap) {
+  if (!raw || !simfRe) return String(raw || '');
+  const parts = String(raw).split(/(<[^>]+>|\{[^}]+\})/g);
+  return parts
+    .map((part, i) => {
+      if (!part || part.startsWith('<') || part.startsWith('{')) return part;
+      return part.replace(simfRe, (m, offset, str) => {
+        const atEnd = offset + m.length === str.length;
+        if (str[offset + m.length] === '{' || (atEnd && parts[i + 1]?.startsWith('{'))) {
+          return m;
+        }
+        return simfMap[m] || m;
+      });
+    })
+    .join('');
+}
+
 function stripTags(s) {
   return String(s || '').replace(/<[^>]+>/g, '').replace(/\{[^}]+\}/g, '').replace(/\s+/g, ' ').trim();
 }
@@ -141,12 +326,16 @@ const searchIndex = { kotoba: [], bunpou: [] };
 // ==================== KOTOBA N4 (Minna & Egg) ====================
 {
   const html = fs.readFileSync(path.join(SRC, 'kotoba-n4.html'), 'utf8');
-  const [s0, s1] = getScripts(html);
+  const scripts = getScripts(html);
+  const [s0, s1] = scripts;
   const ddMinna = evalVar(s0, 'dayDataMinna');
   const ddEgg = evalVar(s0, 'dayDataEgg');
   const fcMinna = evalVar(s1, 'flashcardSamplesMinna');
   const fcEgg = evalVar(s1, 'flashcardSamplesEgg');
-  const { quizzes, mixQuizzes } = extractQuizzes(s0, 25);
+  const rawQ = extractQuizzes(s0, 25);
+  const helpers = extractKotobaHelpers(scripts);
+  const quizzes = enrichKotobaQuizzes(rawQ.quizzes, helpers);
+  const mixQuizzes = enrichKotobaQuizzes(rawQ.mixQuizzes, helpers);
 
   const mMinna = mergeKotobaDataset(ddMinna, fcMinna);
   const outMinna = {
@@ -188,10 +377,14 @@ const searchIndex = { kotoba: [], bunpou: [] };
 // ==================== KOTOBA N3 ====================
 {
   const html = fs.readFileSync(path.join(SRC, 'kotoba-n3.html'), 'utf8');
-  const [s0, s1] = getScripts(html);
+  const scripts = getScripts(html);
+  const [s0, s1] = scripts;
   const dd = evalVar(s0, 'dayData');
   const fc = evalVar(s1, 'flashcardSamples');
-  const { quizzes, mixQuizzes } = extractQuizzes(s0, 30);
+  const rawQ = extractQuizzes(s0, 30);
+  const helpers = extractKotobaHelpers(scripts);
+  const quizzes = enrichKotobaQuizzes(rawQ.quizzes, helpers);
+  const mixQuizzes = enrichKotobaQuizzes(rawQ.mixQuizzes, helpers);
   const merged = mergeKotobaDataset(dd, fc);
   const out = {
     level: 'n3',
@@ -207,16 +400,20 @@ const searchIndex = { kotoba: [], bunpou: [] };
       searchIndex.kotoba.push(['n3', Number(d), w.no, w.word, w.reading, w.meaning]);
     }
   }
-  console.log(`kotoba-n3: ${Object.keys(out.days).length} days, ${merged.totalWords} words (${merged.matchedExamples} w/ examples), quizzes=${Object.keys(quizzes).length}, mix=${Object.keys(mixQuizzes).length}`);
+  console.log(`kotoba-n3: ${Object.keys(out.days).length} days, ${merged.totalWords} words (${merged.matchedExamples} w/ examples), quizzes=${Object.keys(quizzes).length}, mix=${Object.keys(mixQuizzes).length}, helpers=(m5=${Object.keys(helpers.day1Mondai5Guide).length}, m4=${Object.keys(helpers.mondai4Detailed).length}, tr=${Object.keys(helpers.tqDict).length}, d2=${Object.keys(helpers.day2Explanations).length})`);
 }
 
 // ==================== KOTOBA N2 ====================
 {
   const html = fs.readFileSync(path.join(SRC, 'kotoba-n2.html'), 'utf8');
-  const [s0, s1] = getScripts(html);
+  const scripts = getScripts(html);
+  const [s0, s1] = scripts;
   const dd = evalVar(s0, 'dayData');
   const fc = evalVar(s1, 'flashcardSamples');
-  const { quizzes, mixQuizzes } = extractQuizzes(s0, 40);
+  const rawQ = extractQuizzes(s0, 40);
+  const helpers = extractKotobaHelpers(scripts);
+  const quizzes = enrichKotobaQuizzes(rawQ.quizzes, helpers);
+  const mixQuizzes = enrichKotobaQuizzes(rawQ.mixQuizzes, helpers);
   const merged = mergeKotobaDataset(dd, fc);
   const out = {
     level: 'n2',
@@ -271,6 +468,7 @@ const searchIndex = { kotoba: [], bunpou: [] };
         answer: Number(item[2] || 0),
         explanation: String(item[3] || ''),
         translation: item[4] ? String(item[4]) : undefined,
+        grammarId: item[5] ? Number(item[5]) : undefined,
       }));
       return {
         num,
@@ -305,6 +503,9 @@ for (const level of ['n3', 'n2']) {
   const G = evalVar(s0, 'G') || {};
   const QS = evalVar(s0, 'QS') || {};
   const SIM = evalVar(s0, 'SIM') || {};
+  const SIMP = evalVar(s0, 'SIMP') || {};
+  const SIMF = evalVar(s0, 'SIMF') || {};
+  const simfRe = buildSimfRegex(SIMF);
 
   const chapters = D.map((dItem, i) => {
     const num = i + 1;
@@ -313,25 +514,40 @@ for (const level of ['n3', 'n2']) {
     for (let gid = range[0]; gid <= range[1]; gid++) {
       if (G[gid]) grammarIds.push(gid);
     }
-    const mapQuiz = (arr) =>
-      (arr || []).map((item) => ({
-        prompt: String(item[0] || ''),
-        choices: Array.isArray(item[1]) ? item[1].map(String) : [],
-        answer: Number(item[2] || 0),
-        explanation: String(item[3] || ''),
-        translation: item[4] ? String(item[4]) : undefined,
-        mondai: item[6] ? Number(item[6]) : undefined,
-      }));
-    return {
+    const mapQuiz = (arr, applyFg) =>
+      (arr || []).map((item) => {
+        const promptRaw = String(item[0] || '');
+        const choicesRaw = Array.isArray(item[1]) ? item[1].map(String) : [];
+        const expRaw = String(item[3] || '');
+        return {
+          prompt: applyFg ? applySimFurigana(promptRaw, simfRe, SIMF) : promptRaw,
+          choices: applyFg
+            ? choicesRaw.map((c) => applySimFurigana(c, simfRe, SIMF))
+            : choicesRaw,
+          answer: Number(item[2] || 0),
+          explanation: applyFg ? applySimFurigana(expRaw, simfRe, SIMF) : expRaw,
+          translation: item[4] ? String(item[4]) : undefined,
+          grammarId: item[5] ? Number(item[5]) : undefined,
+          mondai: item[6] ? Number(item[6]) : undefined,
+        };
+      });
+    const chapter = {
       num,
       label: `Bab ${num}`,
       title: String(dItem[0] || `Bab ${num}`),
       jpTitle: String(R[i] || ''),
       desc: String(dItem[1] || ''),
       grammarIds,
-      shortQuiz: mapQuiz(QS[num]),
-      simQuiz: mapQuiz(SIM[num]),
+      shortQuiz: mapQuiz(QS[num], false),
+      simQuiz: mapQuiz(SIM[num], Boolean(simfRe)),
     };
+    if (SIMP[num]) {
+      chapter.simPassage = {
+        text: applySimFurigana(String(SIMP[num].t || ''), simfRe, SIMF),
+        translation: String(SIMP[num].r || ''),
+      };
+    }
+    return chapter;
   });
 
   const grammars = {};
@@ -342,7 +558,7 @@ for (const level of ['n3', 'n2']) {
   }
 
   fs.writeFileSync(path.join(OUT, `bunpou-${level}.json`), JSON.stringify({ level, chapters, grammars }));
-  console.log(`bunpou-${level}: ${chapters.length} chapters, ${Object.keys(grammars).length} grammars`);
+  console.log(`bunpou-${level}: ${chapters.length} chapters, ${Object.keys(grammars).length} grammars, simPassages=${chapters.filter((c) => c.simPassage).length}, simf=${Object.keys(SIMF).length}`);
 }
 
 fs.writeFileSync(path.join(OUT, 'search-index.json'), JSON.stringify(searchIndex));
