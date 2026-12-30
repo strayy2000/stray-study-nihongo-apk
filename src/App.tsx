@@ -101,6 +101,8 @@ export function App() {
       'n4-egg': loadLocalLearned('n4-egg', u),
     };
   });
+  const learnedMapsRef = useRef(learnedMaps);
+  learnedMapsRef.current = learnedMaps;
   const [userData, setUserData] = useState<ApkUserData>(() => loadLocalApkData(getStoredUser()));
 
   // Modals & toast
@@ -182,26 +184,85 @@ export function App() {
     }
   }, [userData.settings.theme]);
 
-  // Sync from Firebase on login / manual trigger
+  // Sync from Firebase on login / manual trigger (independent per path so one error never blocks others)
   const syncAllFromCloud = useCallback(
     async (username: string) => {
       if (!username) return;
       setIsSyncing(true);
       setSyncStatus(`Menyinkronkan akun ${getAccountLabel(username)}…`);
+      const countTotal = (m: Record<string, number[]>) =>
+        Object.values(m).reduce((acc, arr) => acc + arr.length, 0);
+
       try {
-        const [n2, n3, n4m, n4e, ext] = await Promise.all([
+        const [n2Res, n3Res, n4mRes, n4eRes, extRes] = await Promise.allSettled([
           fetchRemoteLearned('n2', username),
           fetchRemoteLearned('n3', username),
           fetchRemoteLearned('n4-minna', username),
           fetchRemoteLearned('n4-egg', username),
           fetchAndMergeApkData(username),
         ]);
-        setLearnedMaps({ n2, n3, 'n4-minna': n4m, 'n4-egg': n4e });
-        setUserData(ext);
-        setSyncStatus(`Tersinkron dengan Firebase (${getAccountLabel(username)})`);
-      } catch (err) {
-        console.warn('Cloud sync error:', err);
-        setSyncStatus('Gagal terhubung ke Firebase. Data lokal tetap aman.');
+
+        const label = getAccountLabel(username);
+        let fulfilledLearned = 0;
+        const failedLabels: string[] = [];
+
+        if (n2Res.status === 'fulfilled') fulfilledLearned++;
+        else {
+          failedLabels.push('N2');
+          console.warn('Sync N2 failed:', n2Res.reason);
+        }
+        if (n3Res.status === 'fulfilled') fulfilledLearned++;
+        else {
+          failedLabels.push('N3');
+          console.warn('Sync N3 failed:', n3Res.reason);
+        }
+        if (n4mRes.status === 'fulfilled') fulfilledLearned++;
+        else {
+          failedLabels.push('N4 Minna');
+          console.warn('Sync N4 Minna failed:', n4mRes.reason);
+        }
+        if (n4eRes.status === 'fulfilled') fulfilledLearned++;
+        else {
+          failedLabels.push('N4 Egg');
+          console.warn('Sync N4 Egg failed:', n4eRes.reason);
+        }
+
+        setLearnedMaps((prev) => ({
+          n2: n2Res.status === 'fulfilled' ? n2Res.value : prev.n2,
+          n3: n3Res.status === 'fulfilled' ? n3Res.value : prev.n3,
+          'n4-minna': n4mRes.status === 'fulfilled' ? n4mRes.value : prev['n4-minna'],
+          'n4-egg': n4eRes.status === 'fulfilled' ? n4eRes.value : prev['n4-egg'],
+        }));
+
+        let extOk = true;
+        if (extRes.status === 'fulfilled') {
+          setUserData(extRes.value.data);
+          extOk = extRes.value.synced;
+          if (!extOk) failedLabels.push('data APK');
+        } else {
+          extOk = false;
+          failedLabels.push('data APK');
+          console.warn('Sync APK data failed:', extRes.reason);
+        }
+
+        if (fulfilledLearned === 0) {
+          setSyncStatus('Gagal terhubung ke Firebase. Data lokal tetap aman.');
+        } else {
+          const fallback = learnedMapsRef.current;
+          const n2c = n2Res.status === 'fulfilled' ? countTotal(n2Res.value) : countTotal(fallback.n2);
+          const n3c = n3Res.status === 'fulfilled' ? countTotal(n3Res.value) : countTotal(fallback.n3);
+          const n4mc = n4mRes.status === 'fulfilled' ? countTotal(n4mRes.value) : countTotal(fallback['n4-minna']);
+          const n4ec = n4eRes.status === 'fulfilled' ? countTotal(n4eRes.value) : countTotal(fallback['n4-egg']);
+          const n4c = n4mc + n4ec;
+          const summary = `N2: ${n2c}, N3: ${n3c}, N4: ${n4c} kata`;
+          if (failedLabels.length === 0 && extOk) {
+            setSyncStatus(`Tersinkron (${label}) · ${summary}`);
+          } else {
+            setSyncStatus(
+              `Tersinkron sebagian (${label}) · ${summary} (kendala: ${failedLabels.join(', ')})`
+            );
+          }
+        }
       } finally {
         setIsSyncing(false);
       }

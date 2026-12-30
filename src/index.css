@@ -4,6 +4,7 @@
 
 :root,
 html[data-theme='blue'] {
+  color-scheme: light;
   --bg-canvas: #f3f7fb;
   --bg-card: #ffffff;
   --bg-subtle: #eaf2f9;
@@ -24,6 +25,7 @@ html[data-theme='blue'] {
 }
 
 html[data-theme='dark'] {
+  color-scheme: dark;
   --bg-canvas: #0f172a;
   --bg-card: #1e293b;
   --bg-subtle: #283548;
@@ -44,6 +46,7 @@ html[data-theme='dark'] {
 }
 
 html[data-theme='green'] {
+  color-scheme: light;
   --bg-canvas: #f2f8f5;
   --bg-card: #ffffff;
   --bg-subtle: #e4f2eb;
@@ -64,6 +67,7 @@ html[data-theme='green'] {
 }
 
 html[data-theme='purple'] {
+  color-scheme: light;
   --bg-canvas: #f6f4fb;
   --bg-card: #ffffff;
   --bg-subtle: #ece7f7;

@@ -165,19 +165,56 @@ export async function registerAccount(
   }
 }
 
-/** Matches exact web normalizeProgress() behavior for full backward compatibility. */
-export function normalizeProgress(value: unknown): Record<string, number[]> {
+/** Parse Firebase RTDB progress (handles both sparse boolean arrays and keyed boolean objects). */
+export function normalizeRemoteProgress(value: unknown): Record<string, number[]> {
+  const result: Record<string, number[]> = {};
+  if (!value || typeof value !== 'object') return result;
+  for (const [day, words] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^\d+$/.test(day) || !words || typeof words !== 'object') continue;
+    const record = words as Record<string, unknown>;
+    const nums = [
+      ...new Set(
+        Object.keys(record)
+          .filter((no) => {
+            if (!/^\d+$/.test(no)) return false;
+            const v = record[no];
+            return v === true || v === 1 || v === 'true';
+          })
+          .map(Number)
+          .filter((n) => Number.isFinite(n) && n > 0)
+      ),
+    ].sort((a, b) => a - b);
+    if (nums.length > 0) {
+      result[day] = nums;
+    }
+  }
+  return result;
+}
+
+/** Parse locally cached progress (Record<day, number[]>) while staying safe if raw Firebase shape is encountered. */
+export function normalizeLocalProgress(value: unknown): Record<string, number[]> {
   const result: Record<string, number[]> = {};
   if (!value || typeof value !== 'object') return result;
   for (const [day, words] of Object.entries(value as Record<string, unknown>)) {
     if (!/^\d+$/.test(day) || !words || typeof words !== 'object') continue;
     if (Array.isArray(words)) {
-      result[day] = [...new Set(words.map(Number).filter(Number.isFinite))];
+      const hasBooleans = words.some((x) => typeof x === 'boolean');
+      if (hasBooleans) {
+        const remoteNums = normalizeRemoteProgress({ [day]: words })[day];
+        if (remoteNums && remoteNums.length > 0) result[day] = remoteNums;
+      } else {
+        const nums = [
+          ...new Set(
+            words.filter(
+              (x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0
+            )
+          ),
+        ].sort((a, b) => a - b);
+        if (nums.length > 0) result[day] = nums;
+      }
     } else {
-      result[day] = Object.entries(words as Record<string, unknown>)
-        .filter(([, v]) => v === true || v === 1 || v === 'true')
-        .map(([k]) => Number(k))
-        .filter(Number.isFinite);
+      const remoteNums = normalizeRemoteProgress({ [day]: words })[day];
+      if (remoteNums && remoteNums.length > 0) result[day] = remoteNums;
     }
   }
   return result;
@@ -187,7 +224,7 @@ export function loadLocalLearned(dataset: DatasetKey, username: string): Record<
   try {
     const raw = localStorage.getItem(`${LEARNED_KEY_PREFIX}${dataset}_${username || 'guest'}`);
     if (!raw) return {};
-    return normalizeProgress(JSON.parse(raw));
+    return normalizeLocalProgress(JSON.parse(raw));
   } catch {
     return {};
   }
@@ -219,7 +256,7 @@ export async function fetchRemoteLearned(
   const r = await fetch(url, { cache: 'no-store' });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const data = await r.json();
-  const normalized = normalizeProgress(data);
+  const normalized = normalizeRemoteProgress(data);
   saveLocalLearned(dataset, username, normalized);
   return normalized;
 }
@@ -349,22 +386,35 @@ export function saveLocalApkData(username: string, data: ApkUserData): void {
   }
 }
 
-export async function fetchAndMergeApkData(username: string): Promise<ApkUserData> {
+export async function fetchAndMergeApkData(
+  username: string
+): Promise<{ data: ApkUserData; synced: boolean }> {
   const local = loadLocalApkData(username);
-  if (!/^[a-z0-9_]{3,16}$/.test(username)) return local;
-  const url = `${FIREBASE_DB_URL}/apk_sync/user_data/${username}.json`;
+  if (!/^[a-z0-9_]{3,16}$/.test(username)) return { data: local, synced: false };
+  const url = `${FIREBASE_DB_URL}/kotoba_n3_sync/apk_user_data/${encodeURIComponent(username)}.json`;
   const r = await fetch(url, { cache: 'no-store' });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) {
+    if (r.status === 401 || r.status === 403) {
+      console.warn(`APK user data permission denied (HTTP ${r.status}); keeping local data.`);
+      return { data: local, synced: false };
+    }
+    throw new Error(`HTTP ${r.status}`);
+  }
   const remote = (await r.json()) as Partial<ApkUserData> | null;
   if (!remote) {
     if (local.updatedAt > 0) {
-      await fetch(url, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(local),
-      }).catch(() => {});
+      try {
+        const w = await fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(local),
+        });
+        if (!w.ok) return { data: local, synced: false };
+      } catch {
+        return { data: local, synced: false };
+      }
     }
-    return local;
+    return { data: local, synced: true };
   }
 
   // Merge safely so nothing is lost across devices
@@ -403,12 +453,17 @@ export async function fetchAndMergeApkData(username: string): Promise<ApkUserDat
   };
 
   saveLocalApkData(username, merged);
-  await fetch(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(merged),
-  }).catch(() => {});
-  return merged;
+  try {
+    const w = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(merged),
+    });
+    if (!w.ok) return { data: merged, synced: false };
+  } catch {
+    return { data: merged, synced: false };
+  }
+  return { data: merged, synced: true };
 }
 
 let apkTimer: ReturnType<typeof setTimeout> | undefined;
@@ -418,7 +473,7 @@ export function pushApkDataDebounced(username: string, data: ApkUserData): void 
   saveLocalApkData(username, stamped);
   if (!/^[a-z0-9_]{3,16}$/.test(username)) return;
   if (apkTimer) clearTimeout(apkTimer);
-  const url = `${FIREBASE_DB_URL}/apk_sync/user_data/${username}.json`;
+  const url = `${FIREBASE_DB_URL}/kotoba_n3_sync/apk_user_data/${encodeURIComponent(username)}.json`;
   apkTimer = setTimeout(() => {
     fetch(url, {
       method: 'PUT',
