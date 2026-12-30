@@ -2,7 +2,7 @@ export type JlptLevel = 'n4' | 'n3' | 'n2';
 export type StudyMode = 'kotoba' | 'bunpou';
 export type N4Mode = 'minna' | 'egg';
 export type DatasetKey = 'n4-minna' | 'n4-egg' | 'n3' | 'n2';
-export type MainTab = 'beranda' | 'kotoba' | 'bunpou' | 'simulasi';
+export type MainTab = 'beranda' | 'kotoba' | 'bunpou' | 'simulasi' | 'target';
 export type ThemeId = 'blue' | 'dark' | 'green' | 'purple';
 
 export interface KotobaWord {

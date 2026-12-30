@@ -10,6 +10,7 @@ import {
   Search,
   Cloud,
   User,
+  Target,
 } from 'lucide-react';
 import type {
   ApkUserData,
@@ -65,7 +66,7 @@ import { BunpouView } from './views/BunpouView';
 import { SimulasiView } from './views/SimulasiView';
 import { FlashcardModal } from './components/FlashcardModal';
 import { FlashcardDashboardModal } from './components/FlashcardDashboardModal';
-import { TargetModal } from './components/TargetModal';
+import { TargetView } from './views/TargetView';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { SettingsModal } from './components/SettingsModal';
 
@@ -136,7 +137,6 @@ export function App() {
   const [showFlashcardDashboard, setShowFlashcardDashboard] = useState(false);
   const [flashcardDashboardDay, setFlashcardDashboardDay] = useState<number | null>(null);
   const [flashcardState, setFlashcardState] = useState<FlashcardLaunchState | null>(null);
-  const [showTargetModal, setShowTargetModal] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [reminderMessage, setReminderMessage] = useState('');
@@ -342,8 +342,6 @@ export function App() {
         else setShowFlashcardDashboard(false);
       } else if (showSearchModal) {
         setShowSearchModal(false);
-      } else if (showTargetModal) {
-        setShowTargetModal(false);
       } else if (showSettingsModal) {
         setShowSettingsModal(false);
       } else if (activeTab === 'bunpou' && bunpouGrammarId !== null) {
@@ -364,7 +362,6 @@ export function App() {
     showFlashcardDashboard,
     flashcardDashboardDay,
     showSearchModal,
-    showTargetModal,
     showSettingsModal,
     activeTab,
     bunpouGrammarId,
@@ -537,7 +534,6 @@ export function App() {
   const handleSaveTarget = useCallback(
     async (cfg: TargetJlptConfig) => {
       updateUserData((prev) => ({ ...prev, targetJlpt: cfg }));
-      setShowTargetModal(false);
       showToast(`Target JLPT ${cfg.level.toUpperCase()} disimpan!`);
       if (userData.settings.reminderEnabled) {
         await applyReminder(userData.settings, cfg);
@@ -706,9 +702,11 @@ export function App() {
 
   // Dynamic header title
   const headerTitle =
-    activeTab === 'bunpou' || mode === 'bunpou'
-      ? `BUNPOU ${level.toUpperCase()}`
-      : `KOTOBA ${level.toUpperCase()}`;
+    activeTab === 'target'
+      ? 'TARGET JLPT'
+      : activeTab === 'bunpou' || mode === 'bunpou'
+        ? `BUNPOU ${level.toUpperCase()}`
+        : `KOTOBA ${level.toUpperCase()}`;
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-[var(--ink-body)]">
@@ -783,7 +781,7 @@ export function App() {
             onLockedTap={(lv) =>
               showToast(`Materi ${lv} belum dibuat — segera hadir!`)
             }
-            onOpenTargetModal={() => setShowTargetModal(true)}
+            onOpenTargetModal={() => setActiveTab('target')}
             onOpenFlashcardPicker={() => {
               setFlashcardDashboardDay(null);
               setShowFlashcardDashboard(true);
@@ -875,6 +873,18 @@ export function App() {
             }
           />
         )}
+
+        {activeTab === 'target' && (
+          <TargetView
+            currentConfig={userData.targetJlpt}
+            wordStatsByLevel={wordStatsByLevel}
+            todayLearnedCount={todayLearnedCount}
+            settings={userData.settings}
+            reminderMessage={reminderMessage}
+            onSave={handleSaveTarget}
+            onUpdateSettings={handleUpdateSettings}
+          />
+        )}
       </main>
 
       {/* Edge-to-Edge Flat Material 3 Bottom Navigation Bar */}
@@ -882,13 +892,14 @@ export function App() {
         className="fixed bottom-0 left-0 right-0 z-30 bg-surface border-t border-line safe-bottom"
         aria-label="Navigasi utama"
       >
-        <div className="grid grid-cols-4 h-[62px]">
+        <div className="grid grid-cols-5 h-[62px]">
           {(
             [
               ['beranda', 'Beranda', Home],
               ['kotoba', 'Kotoba', BookOpen],
               ['bunpou', 'Bunpou', Languages],
               ['simulasi', 'Simulasi', Trophy],
+              ['target', 'Target', Target],
             ] as const
           ).map(([id, label, Icon]) => {
             const active = activeTab === id;
@@ -900,17 +911,17 @@ export function App() {
                   if (id === 'simulasi') setSimSubTab('ujian');
                   setActiveTab(id);
                 }}
-                className="flex flex-col items-center justify-center gap-0.5"
+                className="flex flex-col items-center justify-center gap-0.5 min-w-0"
               >
                 <span
-                  className={`px-4 py-1 rounded-full transition ${
+                  className={`px-3 py-1 rounded-full transition ${
                     active ? 'bg-primary-soft text-ink' : 'text-muted'
                   }`}
                 >
                   <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
                 </span>
                 <span
-                  className={`text-[11px] leading-none ${
+                  className={`text-[10.5px] leading-none whitespace-nowrap ${
                     active ? 'font-bold text-ink' : 'font-medium text-muted'
                   }`}
                 >
@@ -957,15 +968,6 @@ export function App() {
           onRateSrs={handleRateFlashcardSrs}
           onResetPart={handleResetFlashcardPart}
           onClose={() => setFlashcardState(null)}
-        />
-      )}
-
-      {showTargetModal && (
-        <TargetModal
-          currentConfig={userData.targetJlpt}
-          wordStatsByLevel={wordStatsByLevel}
-          onSave={handleSaveTarget}
-          onClose={() => setShowTargetModal(false)}
         />
       )}
 
