@@ -25,6 +25,7 @@ interface HomeViewProps {
   targetConfig: TargetJlptConfig;
   targetStats: { total: number; learned: number };
   todayLearnedCount: number;
+  flashcardMasteredCount: number;
   difficultCount: number;
   historyCount: number;
   onChangeMode: (m: StudyMode) => void;
@@ -49,6 +50,7 @@ export function HomeView({
   targetConfig,
   targetStats,
   todayLearnedCount,
+  flashcardMasteredCount,
   difficultCount,
   historyCount,
   onChangeMode,
@@ -247,7 +249,11 @@ export function HomeView({
             </div>
             <div className="flex items-center gap-1.5 text-xs text-muted mt-1.5">
               <Layers className="w-3.5 h-3.5" />
-              <span>Latihan</span>
+              <span>
+                {flashcardMasteredCount > 0
+                  ? `${flashcardMasteredCount.toLocaleString('id-ID')} dikuasai`
+                  : 'Pilih Hari · Part'}
+              </span>
             </div>
           </button>
         </div>

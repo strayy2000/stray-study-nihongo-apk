@@ -175,6 +175,8 @@ export interface FlashcardLaunchState {
   initialIndex: number;
   initialFlipped: boolean;
   title: string;
+  srsMode?: boolean;
+  part?: 1 | 2;
   isDifficultDeck?: boolean;
   difficultKeys?: string[]; // matching words indices -> difficultKey
 }

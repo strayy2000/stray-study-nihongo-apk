@@ -18,6 +18,7 @@ import type {
   DatasetKey,
   DifficultWord,
   FlashcardLaunchState,
+  FlashcardProgressItem,
   JlptLevel,
   KotobaDataset,
   KotobaWord,
@@ -30,16 +31,28 @@ import type {
 } from './types';
 import {
   fetchAndMergeApkData,
+  fetchAndMergeFlashcard,
   fetchRemoteLearned,
   getAccountLabel,
   getStoredUser,
   loadLocalApkData,
+  loadLocalFlashcard,
   loadLocalLearned,
   pushApkDataDebounced,
+  pushFlashcardDebounced,
   saveLocalLearned,
   saveOneRemoteLearned,
   setStoredUser,
 } from './services/firebase';
+import {
+  computeNextSrsState,
+  countMasteredInDataset,
+  findNextDueIndex,
+  getFlashcardKey,
+  getPartWords,
+  resetPartInProgress,
+  type SrsRating,
+} from './services/flashcardSrs';
 import {
   calcAutoPace,
   calcDaysLeft,
@@ -51,6 +64,7 @@ import { KotobaView } from './views/KotobaView';
 import { BunpouView } from './views/BunpouView';
 import { SimulasiView } from './views/SimulasiView';
 import { FlashcardModal } from './components/FlashcardModal';
+import { FlashcardDashboardModal } from './components/FlashcardDashboardModal';
 import { TargetModal } from './components/TargetModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -103,9 +117,24 @@ export function App() {
   });
   const learnedMapsRef = useRef(learnedMaps);
   learnedMapsRef.current = learnedMaps;
+  const [flashcardMaps, setFlashcardMaps] = useState<
+    Record<DatasetKey, Record<string, FlashcardProgressItem>>
+  >(() => {
+    const u = getStoredUser();
+    return {
+      n2: loadLocalFlashcard('n2', u),
+      n3: loadLocalFlashcard('n3', u),
+      'n4-minna': loadLocalFlashcard('n4-minna', u),
+      'n4-egg': loadLocalFlashcard('n4-egg', u),
+    };
+  });
+  const flashcardMapsRef = useRef(flashcardMaps);
+  flashcardMapsRef.current = flashcardMaps;
   const [userData, setUserData] = useState<ApkUserData>(() => loadLocalApkData(getStoredUser()));
 
   // Modals & toast
+  const [showFlashcardDashboard, setShowFlashcardDashboard] = useState(false);
+  const [flashcardDashboardDay, setFlashcardDashboardDay] = useState<number | null>(null);
   const [flashcardState, setFlashcardState] = useState<FlashcardLaunchState | null>(null);
   const [showTargetModal, setShowTargetModal] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
@@ -194,11 +223,25 @@ export function App() {
         Object.values(m).reduce((acc, arr) => acc + arr.length, 0);
 
       try {
-        const [n2Res, n3Res, n4mRes, n4eRes, extRes] = await Promise.allSettled([
+        const [
+          n2Res,
+          n3Res,
+          n4mRes,
+          n4eRes,
+          fcN2Res,
+          fcN3Res,
+          fcN4mRes,
+          fcN4eRes,
+          extRes,
+        ] = await Promise.allSettled([
           fetchRemoteLearned('n2', username),
           fetchRemoteLearned('n3', username),
           fetchRemoteLearned('n4-minna', username),
           fetchRemoteLearned('n4-egg', username),
+          fetchAndMergeFlashcard('n2', username),
+          fetchAndMergeFlashcard('n3', username),
+          fetchAndMergeFlashcard('n4-minna', username),
+          fetchAndMergeFlashcard('n4-egg', username),
           fetchAndMergeApkData(username),
         ]);
 
@@ -232,6 +275,18 @@ export function App() {
           n3: n3Res.status === 'fulfilled' ? n3Res.value : prev.n3,
           'n4-minna': n4mRes.status === 'fulfilled' ? n4mRes.value : prev['n4-minna'],
           'n4-egg': n4eRes.status === 'fulfilled' ? n4eRes.value : prev['n4-egg'],
+        }));
+
+        if (fcN2Res.status === 'rejected') console.warn('Sync FC N2 failed:', fcN2Res.reason);
+        if (fcN3Res.status === 'rejected') console.warn('Sync FC N3 failed:', fcN3Res.reason);
+        if (fcN4mRes.status === 'rejected') console.warn('Sync FC N4 Minna failed:', fcN4mRes.reason);
+        if (fcN4eRes.status === 'rejected') console.warn('Sync FC N4 Egg failed:', fcN4eRes.reason);
+
+        setFlashcardMaps((prev) => ({
+          n2: fcN2Res.status === 'fulfilled' ? fcN2Res.value : prev.n2,
+          n3: fcN3Res.status === 'fulfilled' ? fcN3Res.value : prev.n3,
+          'n4-minna': fcN4mRes.status === 'fulfilled' ? fcN4mRes.value : prev['n4-minna'],
+          'n4-egg': fcN4eRes.status === 'fulfilled' ? fcN4eRes.value : prev['n4-egg'],
         }));
 
         let extOk = true;
@@ -282,6 +337,9 @@ export function App() {
     const subPromise = CapApp.addListener('backButton', () => {
       if (flashcardState) {
         setFlashcardState(null);
+      } else if (showFlashcardDashboard) {
+        if (flashcardDashboardDay !== null) setFlashcardDashboardDay(null);
+        else setShowFlashcardDashboard(false);
       } else if (showSearchModal) {
         setShowSearchModal(false);
       } else if (showTargetModal) {
@@ -301,14 +359,30 @@ export function App() {
     return () => {
       subPromise.then((sub) => sub.remove()).catch(() => {});
     };
-  }, [flashcardState, showSearchModal, showTargetModal, showSettingsModal, activeTab, bunpouGrammarId, bunpouChapter]);
+  }, [
+    flashcardState,
+    showFlashcardDashboard,
+    flashcardDashboardDay,
+    showSearchModal,
+    showTargetModal,
+    showSettingsModal,
+    activeTab,
+    bunpouGrammarId,
+    bunpouChapter,
+  ]);
 
   // Derived stats
   const activeKotoba = kotobaCache.current[datasetKey] || null;
   const activeBunpou = bunpouCache.current[level] || null;
   const activeLearned = learnedMaps[datasetKey] || {};
+  const activeFlashcardProgress = flashcardMaps[datasetKey] || {};
   void kotobaVersion;
   void bunpouVersion;
+
+  const flashcardMasteredCount = useMemo(
+    () => countMasteredInDataset(activeKotoba, activeFlashcardProgress).mastered,
+    [activeKotoba, activeFlashcardProgress, kotobaVersion]
+  );
 
   const wordStatsByLevel: Record<JlptLevel, { total: number; learned: number }> = useMemo(() => {
     const countMap = (dk: DatasetKey) =>
@@ -494,6 +568,12 @@ export function App() {
         'n4-minna': loadLocalLearned('n4-minna', username),
         'n4-egg': loadLocalLearned('n4-egg', username),
       });
+      setFlashcardMaps({
+        n2: loadLocalFlashcard('n2', username),
+        n3: loadLocalFlashcard('n3', username),
+        'n4-minna': loadLocalFlashcard('n4-minna', username),
+        'n4-egg': loadLocalFlashcard('n4-egg', username),
+      });
       setUserData(loadLocalApkData(username));
       showToast(`Berhasil login sebagai ${getAccountLabel(username)}!`);
     },
@@ -510,9 +590,63 @@ export function App() {
       'n4-minna': loadLocalLearned('n4-minna', ''),
       'n4-egg': loadLocalLearned('n4-egg', ''),
     });
+    setFlashcardMaps({
+      n2: loadLocalFlashcard('n2', ''),
+      n3: loadLocalFlashcard('n3', ''),
+      'n4-minna': loadLocalFlashcard('n4-minna', ''),
+      'n4-egg': loadLocalFlashcard('n4-egg', ''),
+    });
     setUserData(loadLocalApkData(''));
     showToast('Keluar dari akun.');
   }, [showToast]);
+
+  const handleRateFlashcardSrs = useCallback(
+    (dk: DatasetKey, day: number, part: 1 | 2, wordNo: number, rating: SrsRating) => {
+      const key = getFlashcardKey(day, part, wordNo);
+      const curMap = flashcardMapsRef.current[dk] || {};
+      const nextItem = computeNextSrsState(curMap[key] || null, rating);
+      const nextMap = { ...curMap, [key]: nextItem };
+      flashcardMapsRef.current = { ...flashcardMapsRef.current, [dk]: nextMap };
+      setFlashcardMaps((prev) => ({ ...prev, [dk]: nextMap }));
+      pushFlashcardDebounced(dk, currentUser, nextMap);
+    },
+    [currentUser]
+  );
+
+  const handleResetFlashcardPart = useCallback(
+    (dk: DatasetKey, day: number, part: 1 | 2) => {
+      const curMap = flashcardMapsRef.current[dk] || {};
+      const nextMap = resetPartInProgress(curMap, day, part);
+      flashcardMapsRef.current = { ...flashcardMapsRef.current, [dk]: nextMap };
+      setFlashcardMaps((prev) => ({ ...prev, [dk]: nextMap }));
+      pushFlashcardDebounced(dk, currentUser, nextMap);
+      showToast('Part berhasil direset.');
+    },
+    [currentUser, showToast]
+  );
+
+  const handleStartFlashcardPart = useCallback(
+    (day: number, part: 1 | 2) => {
+      const ds = kotobaCache.current[datasetKey];
+      if (!ds) return;
+      const allWords = ds.days[String(day)] || [];
+      const partWords = getPartWords(allWords, part);
+      if (!partWords.length) return;
+      const progress = flashcardMapsRef.current[datasetKey] || {};
+      const startIdx = Math.max(0, findNextDueIndex(partWords, progress, day, part));
+      setFlashcardState({
+        dataset: datasetKey,
+        day,
+        words: partWords,
+        initialIndex: startIdx,
+        initialFlipped: false,
+        title: `${(ds.dayLabel || 'Hari').toUpperCase()} ${day + (ds.dayOffset || 0)} · PART ${part}`,
+        srsMode: true,
+        part,
+      });
+    },
+    [datasetKey]
+  );
 
   // Open Kotoba row -> Flashcard BACK side (contoh kalimat)
   const openKotobaWordExamples = useCallback(
@@ -632,6 +766,7 @@ export function App() {
             targetConfig={userData.targetJlpt}
             targetStats={targetStats}
             todayLearnedCount={todayLearnedCount}
+            flashcardMasteredCount={flashcardMasteredCount}
             difficultCount={Object.keys(userData.difficultWords).length}
             historyCount={userData.quizHistory.length}
             onChangeMode={(m) => setMode(m)}
@@ -650,19 +785,8 @@ export function App() {
             }
             onOpenTargetModal={() => setShowTargetModal(true)}
             onOpenFlashcardPicker={() => {
-              const words = activeKotoba?.days[String(selectedDay)] || [];
-              if (words.length) {
-                setFlashcardState({
-                  dataset: datasetKey,
-                  day: selectedDay,
-                  words,
-                  initialIndex: 0,
-                  initialFlipped: false,
-                  title: `${level.toUpperCase()} · ${activeKotoba?.dayLabel || 'Hari'} ${
-                    selectedDay + (activeKotoba?.dayOffset || 0)
-                  }`,
-                });
-              }
+              setFlashcardDashboardDay(null);
+              setShowFlashcardDashboard(true);
             }}
             onOpenDay={(dNum) => {
               setSelectedDay(dNum);
@@ -708,18 +832,10 @@ export function App() {
                 }`,
               })
             }
-            onOpenDayFlashcard={(words, day) =>
-              setFlashcardState({
-                dataset: datasetKey,
-                day,
-                words,
-                initialIndex: 0,
-                initialFlipped: false,
-                title: `${level.toUpperCase()} · ${activeKotoba?.dayLabel || 'Hari'} ${
-                  day + (activeKotoba?.dayOffset || 0)
-                }`,
-              })
-            }
+            onOpenDayFlashcard={(_words, day) => {
+              setFlashcardDashboardDay(day);
+              setShowFlashcardDashboard(true);
+            }}
             onOpenGlobalSearch={() => setShowSearchModal(true)}
           />
         )}
@@ -814,14 +930,32 @@ export function App() {
       )}
 
       {/* Modals */}
+      {showFlashcardDashboard && (
+        <FlashcardDashboardModal
+          datasetKey={datasetKey}
+          data={activeKotoba}
+          progress={activeFlashcardProgress}
+          selectedDay={flashcardDashboardDay}
+          onSelectDay={setFlashcardDashboardDay}
+          onStartPart={handleStartFlashcardPart}
+          onClose={() => {
+            setShowFlashcardDashboard(false);
+            setFlashcardDashboardDay(null);
+          }}
+        />
+      )}
+
       {flashcardState && (
         <FlashcardModal
           state={flashcardState}
           ttsRate={userData.settings.ttsRate}
+          flashcardProgress={flashcardMaps[flashcardState.dataset] || {}}
           isWordLearned={isWordLearned}
           onToggleLearned={toggleLearned}
           onMarkDifficult={markDifficult}
           onRemoveDifficult={removeDifficult}
+          onRateSrs={handleRateFlashcardSrs}
+          onResetPart={handleResetFlashcardPart}
           onClose={() => setFlashcardState(null)}
         />
       )}
