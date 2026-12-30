@@ -59,6 +59,7 @@ import {
   calcDaysLeft,
   getTodayIso,
 } from './services/jlptTarget';
+import type { ScheduleAction } from './services/studySchedule';
 import { syncDailyReminder } from './services/notifications';
 import { HomeView } from './views/HomeView';
 import { KotobaView } from './views/KotobaView';
@@ -95,6 +96,9 @@ export function App() {
   const [bunpouChapter, setBunpouChapter] = useState<number | null>(null);
   const [bunpouGrammarId, setBunpouGrammarId] = useState<number | null>(null);
   const [simSubTab, setSimSubTab] = useState<'ujian' | 'sulit' | 'riwayat'>('ujian');
+  const [simSelectedDay, setSimSelectedDay] = useState<number>(1);
+  const [targetSubTab, setTargetSubTab] = useState<'jadwal' | 'stat' | 'atur'>('jadwal');
+  const [targetSubTabReqKey, setTargetSubTabReqKey] = useState(0);
 
   // Cached JSON datasets
   const kotobaCache = useRef<Partial<Record<DatasetKey, KotobaDataset>>>({});
@@ -142,6 +146,25 @@ export function App() {
   const [reminderMessage, setReminderMessage] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // Persistent study timer across tabs
+  const [timerMode, setTimerMode] = useState<'countdown' | 'stopwatch'>('countdown');
+  const [timerPresetMin, setTimerPresetMin] = useState<number>(15);
+  const [timerTag, setTimerTag] = useState<string>('pagi');
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerBaseSec, setTimerBaseSec] = useState(0);
+  const [timerStartedAt, setTimerStartedAt] = useState<number | null>(null);
+  const [timerNow, setTimerNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = setInterval(() => setTimerNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [timerRunning]);
+
+  const timerElapsedSec =
+    timerBaseSec +
+    (timerRunning && timerStartedAt ? Math.max(0, Math.floor((timerNow - timerStartedAt) / 1000)) : 0);
 
   const datasetKey: DatasetKey = useMemo(() => {
     if (level === 'n4') return n4Mode === 'egg' ? 'n4-egg' : 'n4-minna';
@@ -193,6 +216,19 @@ export function App() {
   useEffect(() => {
     loadBunpouDataset(level);
   }, [level, loadBunpouDataset]);
+
+  const targetLevel = userData.targetJlpt.level;
+  const targetDatasetKey: DatasetKey = useMemo(() => {
+    if (targetLevel === 'n4') return n4Mode === 'egg' ? 'n4-egg' : 'n4-minna';
+    return targetLevel;
+  }, [targetLevel, n4Mode]);
+
+  useEffect(() => {
+    if (activeTab === 'target') {
+      loadKotobaDataset(targetDatasetKey);
+      loadBunpouDataset(targetLevel);
+    }
+  }, [activeTab, targetDatasetKey, targetLevel, loadKotobaDataset, loadBunpouDataset]);
 
   useEffect(() => {
     fetch('./data/search-index.json')
@@ -373,12 +409,20 @@ export function App() {
   const activeBunpou = bunpouCache.current[level] || null;
   const activeLearned = learnedMaps[datasetKey] || {};
   const activeFlashcardProgress = flashcardMaps[datasetKey] || {};
+  const targetKotoba = kotobaCache.current[targetDatasetKey] || null;
+  const targetBunpou = bunpouCache.current[targetLevel] || null;
+  const targetLearnedMap = learnedMaps[targetDatasetKey] || {};
   void kotobaVersion;
   void bunpouVersion;
 
   const flashcardMasteredCount = useMemo(
     () => countMasteredInDataset(activeKotoba, activeFlashcardProgress).mastered,
     [activeKotoba, activeFlashcardProgress, kotobaVersion]
+  );
+
+  const targetFlashcardMastered = useMemo(
+    () => countMasteredInDataset(targetKotoba, flashcardMaps[targetDatasetKey] || {}).mastered,
+    [targetKotoba, flashcardMaps, targetDatasetKey, kotobaVersion]
   );
 
   const wordStatsByLevel: Record<JlptLevel, { total: number; learned: number }> = useMemo(() => {
@@ -502,11 +546,125 @@ export function App() {
     [updateUserData]
   );
 
+  const addStudySeconds = useCallback(
+    (sec: number) => {
+      const safe = Math.max(0, Math.round(sec));
+      if (safe <= 0) return;
+      const dayIso = getTodayIso();
+      updateUserData((prev) => ({
+        ...prev,
+        studySecondsByDate: {
+          ...(prev.studySecondsByDate || {}),
+          [dayIso]: ((prev.studySecondsByDate || {})[dayIso] || 0) + safe,
+        },
+      }));
+    },
+    [updateUserData]
+  );
+
+  // Auto-complete countdown timer
+  useEffect(() => {
+    const targetSec = timerPresetMin * 60;
+    if (timerMode === 'countdown' && timerRunning && timerElapsedSec >= targetSec) {
+      setTimerRunning(false);
+      setTimerStartedAt(null);
+      setTimerBaseSec(0);
+      addStudySeconds(targetSec);
+      showToast(`Sesi fokus ${timerPresetMin} menit selesai & tersimpan!`);
+    }
+  }, [timerMode, timerRunning, timerElapsedSec, timerPresetMin, addStudySeconds, showToast]);
+
+  const handleTimerToggleStartPause = useCallback(() => {
+    if (timerRunning) {
+      const now = Date.now();
+      const extra = timerStartedAt ? Math.max(0, Math.floor((now - timerStartedAt) / 1000)) : 0;
+      setTimerBaseSec((b) => b + extra);
+      setTimerRunning(false);
+      setTimerStartedAt(null);
+    } else {
+      const now = Date.now();
+      setTimerNow(now);
+      setTimerStartedAt(now);
+      setTimerRunning(true);
+    }
+  }, [timerRunning, timerStartedAt]);
+
+  const handleTimerReset = useCallback(() => {
+    setTimerRunning(false);
+    setTimerStartedAt(null);
+    setTimerBaseSec(0);
+  }, []);
+
+  const handleTimerSaveNow = useCallback(() => {
+    const now = Date.now();
+    const total =
+      timerBaseSec +
+      (timerRunning && timerStartedAt ? Math.max(0, Math.floor((now - timerStartedAt) / 1000)) : 0);
+    if (total <= 0) return;
+    addStudySeconds(total);
+    setTimerRunning(false);
+    setTimerStartedAt(null);
+    setTimerBaseSec(0);
+    const label = total < 60 ? `${total} detik` : `${Math.round(total / 60)} menit`;
+    showToast(`Waktu belajar ${label} tersimpan!`);
+  }, [timerBaseSec, timerRunning, timerStartedAt, addStudySeconds, showToast]);
+
+  const handleTimerSetMode = useCallback((m: 'countdown' | 'stopwatch') => {
+    setTimerRunning(false);
+    setTimerStartedAt(null);
+    setTimerBaseSec(0);
+    setTimerMode(m);
+  }, []);
+
+  const handleTimerSetPresetMin = useCallback((min: number) => {
+    setTimerRunning(false);
+    setTimerStartedAt(null);
+    setTimerBaseSec(0);
+    setTimerPresetMin(min);
+  }, []);
+
+  const timerControls = useMemo(
+    () => ({
+      mode: timerMode,
+      presetMin: timerPresetMin,
+      tag: timerTag,
+      running: timerRunning,
+      elapsedSec: timerElapsedSec,
+      setMode: handleTimerSetMode,
+      setPresetMin: handleTimerSetPresetMin,
+      setTag: setTimerTag,
+      toggleStartPause: handleTimerToggleStartPause,
+      reset: handleTimerReset,
+      saveNow: handleTimerSaveNow,
+    }),
+    [
+      timerMode,
+      timerPresetMin,
+      timerTag,
+      timerRunning,
+      timerElapsedSec,
+      handleTimerSetMode,
+      handleTimerSetPresetMin,
+      handleTimerToggleStartPause,
+      handleTimerReset,
+      handleTimerSaveNow,
+    ]
+  );
+
   const saveQuizHistory = useCallback(
     (item: QuizHistoryItem) => {
+      const dayIso = getTodayIso();
+      const dur = Math.max(0, Math.round(item.durationSec || 0));
       updateUserData((prev) => ({
         ...prev,
         quizHistory: [item, ...prev.quizHistory].slice(0, 100),
+        studySecondsByDate:
+          dur > 0
+            ? {
+                ...(prev.studySecondsByDate || {}),
+                [dayIso]: ((prev.studySecondsByDate || {})[dayIso] || 0) + dur,
+              }
+            : prev.studySecondsByDate || {},
       }));
     },
     [updateUserData]
@@ -521,6 +679,7 @@ export function App() {
       const res = await syncDailyReminder({
         enabled: settings.reminderEnabled,
         time: settings.reminderTime,
+        sessions: settings.reminderSessions,
         targetLevel: target.level,
         daysLeft,
         dailyGoal,
@@ -542,11 +701,122 @@ export function App() {
     [updateUserData, userData.settings, applyReminder, showToast]
   );
 
+  const handleToggleScheduleTask = useCallback(
+    (taskKey: string, childSlotIds?: string[]) => {
+      updateUserData((prev) => {
+        const nextMap = { ...(prev.scheduleDone || {}) };
+        const willCheck = !nextMap[taskKey];
+        if (willCheck) {
+          nextMap[taskKey] = true;
+        } else {
+          delete nextMap[taskKey];
+        }
+        // Keep dynamic Kotoba session sub-checkboxes in sync when parent task is toggled
+        if (/_kt_[ab][12]$/.test(taskKey)) {
+          if (willCheck && childSlotIds && childSlotIds.length > 0) {
+            for (const slotId of childSlotIds) {
+              nextMap[`${taskKey}_${slotId}`] = true;
+            }
+          } else if (!willCheck) {
+            const prefix = `${taskKey}_`;
+            for (const k of Object.keys(nextMap)) {
+              if (k.startsWith(prefix)) delete nextMap[k];
+            }
+          }
+        }
+        return { ...prev, scheduleDone: nextMap };
+      });
+    },
+    [updateUserData]
+  );
+
+  const handleToggleKotobaSession = useCallback(
+    (parentTaskKey: string, slotId: string, allSlotIds: string[]) => {
+      updateUserData((prev) => {
+        const nextMap = { ...(prev.scheduleDone || {}) };
+        const childKey = `${parentTaskKey}_${slotId}`;
+        if (nextMap[childKey]) {
+          delete nextMap[childKey];
+        } else {
+          nextMap[childKey] = true;
+        }
+        const allDone =
+          allSlotIds.length > 0 &&
+          allSlotIds.every((id) => Boolean(nextMap[`${parentTaskKey}_${id}`]));
+        if (allDone) nextMap[parentTaskKey] = true;
+        else delete nextMap[parentTaskKey];
+        return { ...prev, scheduleDone: nextMap };
+      });
+    },
+    [updateUserData]
+  );
+
+  const handleExecuteScheduleAction = useCallback(
+    async (action: ScheduleAction) => {
+      setLevel(targetLevel);
+      if (action.kind === 'kotoba') {
+        await loadKotobaDataset(targetDatasetKey);
+        setSelectedDay(action.day);
+        setMode('kotoba');
+        setActiveTab('kotoba');
+      } else if (action.kind === 'flashcard-part') {
+        const ds = await loadKotobaDataset(targetDatasetKey);
+        if (!ds) return;
+        const allWords = ds.days[String(action.day)] || [];
+        const partWords = getPartWords(allWords, action.part);
+        if (!partWords.length) return;
+        const progress = flashcardMapsRef.current[targetDatasetKey] || {};
+        const startIdx = Math.max(
+          0,
+          findNextDueIndex(partWords, progress, action.day, action.part)
+        );
+        setFlashcardState({
+          dataset: targetDatasetKey,
+          day: action.day,
+          words: partWords,
+          initialIndex: startIdx,
+          initialFlipped: false,
+          title: `${(ds.dayLabel || 'Hari').toUpperCase()} ${
+            action.day + (ds.dayOffset || 0)
+          } · PART ${action.part}`,
+          srsMode: true,
+          part: action.part,
+        });
+      } else if (action.kind === 'flashcard-day') {
+        await loadKotobaDataset(targetDatasetKey);
+        setFlashcardDashboardDay(action.day);
+        setShowFlashcardDashboard(true);
+      } else if (action.kind === 'flashcard-picker') {
+        await loadKotobaDataset(targetDatasetKey);
+        setFlashcardDashboardDay(null);
+        setShowFlashcardDashboard(true);
+      } else if (action.kind === 'bunpou-chapter') {
+        await loadBunpouDataset(targetLevel);
+        setMode('bunpou');
+        setBunpouChapter(action.chapterNum);
+        setBunpouGrammarId(action.grammarId ?? null);
+        setActiveTab('bunpou');
+      } else if (action.kind === 'simulasi') {
+        await loadKotobaDataset(targetDatasetKey);
+        if (action.day !== undefined) {
+          setSimSelectedDay(action.day);
+        }
+        setSimSubTab(action.subTab || 'ujian');
+        setActiveTab('simulasi');
+      }
+    },
+    [targetLevel, targetDatasetKey, loadKotobaDataset, loadBunpouDataset]
+  );
+
   const handleUpdateSettings = useCallback(
     async (partial: Partial<AppSettings>) => {
       const nextSettings: AppSettings = { ...userData.settings, ...partial };
       updateUserData((prev) => ({ ...prev, settings: nextSettings }));
-      if (partial.reminderEnabled !== undefined || partial.reminderTime !== undefined) {
+      if (
+        partial.reminderEnabled !== undefined ||
+        partial.reminderTime !== undefined ||
+        partial.reminderSessions !== undefined
+      ) {
         const res = await applyReminder(nextSettings, userData.targetJlpt);
         showToast(res.message);
       }
@@ -864,6 +1134,7 @@ export function App() {
             quizHistory={userData.quizHistory}
             ttsRate={userData.settings.ttsRate}
             initialSubTab={simSubTab}
+            initialDay={simSelectedDay}
             onSaveQuizHistory={saveQuizHistory}
             onAddDifficult={markDifficult}
             onRemoveDifficult={removeDifficult}
@@ -881,11 +1152,64 @@ export function App() {
             todayLearnedCount={todayLearnedCount}
             settings={userData.settings}
             reminderMessage={reminderMessage}
+            targetKotobaData={targetKotoba}
+            targetBunpouData={targetBunpou}
+            targetLearnedMap={targetLearnedMap}
+            targetFlashcardMastered={targetFlashcardMastered}
+            quizHistory={userData.quizHistory}
+            dailyLearned={userData.dailyLearned}
+            studySecondsByDate={userData.studySecondsByDate || {}}
+            difficultCount={Object.keys(userData.difficultWords).length}
+            scheduleDone={userData.scheduleDone || {}}
+            timer={timerControls}
+            initialSubTab={targetSubTab}
+            subTabRequestKey={targetSubTabReqKey}
             onSave={handleSaveTarget}
             onUpdateSettings={handleUpdateSettings}
+            onToggleScheduleTask={handleToggleScheduleTask}
+            onToggleKotobaSession={handleToggleKotobaSession}
+            onExecuteScheduleAction={handleExecuteScheduleAction}
           />
         )}
       </main>
+
+      {/* Floating Mini Timer Pill when timer runs outside Target tab */}
+      {timerRunning && activeTab !== 'target' && (() => {
+        const displaySec =
+          timerMode === 'countdown'
+            ? Math.max(0, timerPresetMin * 60 - timerElapsedSec)
+            : timerElapsedSec;
+        const mm = String(Math.floor(displaySec / 60)).padStart(2, '0');
+        const ss = String(displaySec % 60).padStart(2, '0');
+        const matchedSlot = (userData.settings.reminderSessions || []).find(
+          (s) => s.id === timerTag
+        );
+        const tagText =
+          matchedSlot?.label ||
+          (timerTag === 'bunpou'
+            ? 'Bunpou'
+            : timerTag === 'fukushu'
+              ? 'Fukushu'
+              : 'Fokus');
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              setTargetSubTab('stat');
+              setTargetSubTabReqKey((k) => k + 1);
+              setActiveTab('target');
+            }}
+            aria-label="Timer belajar sedang berjalan"
+            className="fixed bottom-[72px] right-3 z-30 px-3 py-1.5 rounded-full bg-navy text-navy-text shadow-lg border border-line flex items-center gap-1.5 text-xs font-extrabold tabular-nums active:scale-95 transition"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span>
+              {mm}:{ss}
+            </span>
+            <span className="text-[10px] font-bold opacity-85">{tagText}</span>
+          </button>
+        );
+      })()}
 
       {/* Edge-to-Edge Flat Material 3 Bottom Navigation Bar */}
       <nav

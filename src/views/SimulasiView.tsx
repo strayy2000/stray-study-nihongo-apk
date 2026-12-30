@@ -44,6 +44,7 @@ interface SimulasiViewProps {
   quizHistory: QuizHistoryItem[];
   ttsRate: 1.0 | 0.8;
   initialSubTab?: 'ujian' | 'sulit' | 'riwayat';
+  initialDay?: number;
   onSaveQuizHistory: (item: QuizHistoryItem) => void;
   onAddDifficult: (dataset: DatasetKey, day: number, word: KotobaWord) => void;
   onRemoveDifficult: (key: string) => void;
@@ -80,6 +81,7 @@ export function SimulasiView({
   quizHistory,
   ttsRate,
   initialSubTab = 'ujian',
+  initialDay,
   onSaveQuizHistory,
   onAddDifficult,
   onRemoveDifficult,
@@ -97,6 +99,12 @@ export function SimulasiView({
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
+
+  useEffect(() => {
+    if (initialDay && data?.days[String(initialDay)]) {
+      setSelectedDay(initialDay);
+    }
+  }, [initialDay, data]);
 
   // Keep selectedDay valid when dataset changes
   useEffect(() => {

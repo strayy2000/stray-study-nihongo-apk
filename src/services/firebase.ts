@@ -5,6 +5,7 @@ import type {
   JlptLevel,
 } from '../types';
 import { getDefaultTargetConfig } from './jlptTarget';
+import { DEFAULT_REMINDER_SESSIONS, normalizeReminderSessions } from './notifications';
 
 export const FIREBASE_DB_URL =
   'https://stray-study-n3-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -74,10 +75,13 @@ export function getDefaultUserData(level: JlptLevel = 'n2'): ApkUserData {
     difficultWords: {},
     quizHistory: [],
     dailyLearned: {},
+    studySecondsByDate: {},
+    scheduleDone: {},
     settings: {
       theme: 'blue',
       reminderEnabled: false,
       reminderTime: '20:00',
+      reminderSessions: DEFAULT_REMINDER_SESSIONS.map((s) => ({ ...s })),
       ttsRate: 1.0,
     },
     updatedAt: 0,
@@ -370,7 +374,19 @@ export function loadLocalApkData(username: string): ApkUserData {
       difficultWords: parsed.difficultWords || {},
       quizHistory: Array.isArray(parsed.quizHistory) ? parsed.quizHistory : [],
       dailyLearned: parsed.dailyLearned || {},
-      settings: { ...def.settings, ...(parsed.settings || {}) },
+      studySecondsByDate:
+        parsed.studySecondsByDate && typeof parsed.studySecondsByDate === 'object'
+          ? parsed.studySecondsByDate
+          : {},
+      scheduleDone:
+        parsed.scheduleDone && typeof parsed.scheduleDone === 'object'
+          ? parsed.scheduleDone
+          : {},
+      settings: {
+        ...def.settings,
+        ...(parsed.settings || {}),
+        reminderSessions: normalizeReminderSessions(parsed.settings?.reminderSessions),
+      },
       updatedAt: Number(parsed.updatedAt || 0),
     };
   } catch {
@@ -438,7 +454,19 @@ export async function fetchAndMergeApkData(
     mergedDaily[day] = Math.max(mergedDaily[day] || 0, count);
   }
 
+  const mergedStudySec: Record<string, number> = { ...(remote.studySecondsByDate || {}) };
+  for (const [day, sec] of Object.entries(local.studySecondsByDate || {})) {
+    mergedStudySec[day] = Math.max(mergedStudySec[day] || 0, Number(sec) || 0);
+  }
+
   const preferRemote = (remote.updatedAt || 0) >= (local.updatedAt || 0);
+  const mergedScheduleDone: Record<string, boolean> = {
+    ...(preferRemote ? local.scheduleDone || {} : remote.scheduleDone || {}),
+    ...(preferRemote ? remote.scheduleDone || {} : local.scheduleDone || {}),
+  };
+  const chosenSettings = preferRemote
+    ? { ...def.settings, ...(remote.settings || {}) }
+    : { ...def.settings, ...(local.settings || {}) };
   const merged: ApkUserData = {
     targetJlpt: preferRemote
       ? { ...def.targetJlpt, ...(remote.targetJlpt || {}) }
@@ -446,9 +474,12 @@ export async function fetchAndMergeApkData(
     difficultWords: mergedDifficult,
     quizHistory: mergedHistory,
     dailyLearned: mergedDaily,
-    settings: preferRemote
-      ? { ...def.settings, ...(remote.settings || {}) }
-      : { ...def.settings, ...(local.settings || {}) },
+    studySecondsByDate: mergedStudySec,
+    scheduleDone: mergedScheduleDone,
+    settings: {
+      ...chosenSettings,
+      reminderSessions: normalizeReminderSessions(chosenSettings.reminderSessions),
+    },
     updatedAt: Math.max(remote.updatedAt || 0, local.updatedAt || 0),
   };
 

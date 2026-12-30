@@ -276,20 +276,32 @@ export function SettingsModal({
           </div>
         </section>
 
-        {/* 3. Pengingat Harian */}
+        {/* 3. Pengingat Harian (3 Sesi) */}
         <section className="ocean-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Bell className="w-4 h-4 text-accent" />
-              <h3 className="text-sm font-bold text-ink">Pengingat Harian (Notifikasi)</h3>
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-accent shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-ink leading-tight">
+                  Pengingat Harian (
+                  {(settings.reminderSessions || []).filter((s) => s.enabled).length} Sesi)
+                </h3>
+                <p className="text-[11px] text-muted truncate">
+                  {(settings.reminderSessions || [])
+                    .filter((s) => s.enabled)
+                    .map((s) => `${s.label} ${s.time} (${s.words})`)
+                    .join(' · ') || 'Tidak ada sesi aktif'}
+                </p>
+              </div>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={settings.reminderEnabled}
+              aria-label="Aktifkan pengingat harian"
               onClick={() => onUpdateSettings({ reminderEnabled: !settings.reminderEnabled })}
-              className={`w-11 h-6 rounded-full p-0.5 transition ${
-                settings.reminderEnabled ? 'bg-primary' : 'bg-line'
+              className={`w-11 h-6 rounded-full p-0.5 shrink-0 transition ${
+                settings.reminderEnabled ? 'bg-primary' : 'bg-slate-400'
               }`}
             >
               <span
@@ -299,14 +311,34 @@ export function SettingsModal({
               />
             </button>
           </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-muted">Jam pengingat target JLPT</span>
-            <input
-              type="time"
-              value={settings.reminderTime}
-              onChange={(e) => onUpdateSettings({ reminderTime: e.target.value || '20:00' })}
-              className="px-2.5 py-1.5 rounded-xl border border-line bg-canvas text-ink text-xs font-bold"
-            />
+          <div className="space-y-1.5">
+            {(settings.reminderSessions || []).map((slot) => (
+              <div
+                key={slot.id}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-canvas border border-line"
+              >
+                <span className="text-xs font-bold text-ink">
+                  {slot.label}{' '}
+                  <span className="font-medium text-muted">({slot.words} kata)</span>
+                </span>
+                <input
+                  type="time"
+                  aria-label={`Jam pengingat ${slot.label}`}
+                  value={slot.time}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    const next = settings.reminderSessions.map((s) =>
+                      s.id === slot.id ? { ...s, time: e.target.value } : s
+                    );
+                    onUpdateSettings({
+                      reminderSessions: next,
+                      reminderTime: slot.id === 'malam' ? e.target.value : settings.reminderTime,
+                    });
+                  }}
+                  className="px-2 py-1 rounded-lg border border-line bg-surface text-ink text-xs font-bold"
+                />
+              </div>
+            ))}
           </div>
           {reminderMessage && <p className="text-[11px] text-muted">{reminderMessage}</p>}
         </section>

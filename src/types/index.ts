@@ -116,6 +116,7 @@ export interface TargetJlptConfig {
   sessionType: 'july' | 'december' | 'custom';
   targetDate: string; // YYYY-MM-DD
   customPace: number | null;
+  startDate?: string; // YYYY-MM-DD
 }
 
 export interface DifficultWord {
@@ -152,10 +153,19 @@ export interface QuizHistoryItem {
   wrongItems: QuizHistoryWrongItem[];
 }
 
+export interface ReminderSessionSlot {
+  id: string;
+  label: string;
+  enabled: boolean;
+  time: string; // "HH:MM"
+  words: number;
+}
+
 export interface AppSettings {
   theme: ThemeId;
   reminderEnabled: boolean;
   reminderTime: string; // "HH:MM"
+  reminderSessions: ReminderSessionSlot[];
   ttsRate: 1.0 | 0.8;
 }
 
@@ -164,6 +174,8 @@ export interface ApkUserData {
   difficultWords: Record<string, DifficultWord>;
   quizHistory: QuizHistoryItem[];
   dailyLearned: Record<string, number>; // "YYYY-MM-DD" -> count
+  studySecondsByDate: Record<string, number>; // "YYYY-MM-DD" -> seconds
+  scheduleDone: Record<string, boolean>; // taskKey -> completed
   settings: AppSettings;
   updatedAt: number;
 }

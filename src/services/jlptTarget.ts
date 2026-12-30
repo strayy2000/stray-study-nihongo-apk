@@ -17,6 +17,7 @@ const MONTHS_SHORT_ID = [
   'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
   'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
 ];
+export const WEEKDAYS_SHORT_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 
 export function formatLocalIso(d: Date): string {
   const y = d.getFullYear();
@@ -32,6 +33,34 @@ export function getTodayIso(now = new Date()): string {
 export function parseLocalDate(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function addDaysIso(dateStr: string, offsetDays: number): string {
+  const d = parseLocalDate(dateStr);
+  d.setDate(d.getDate() + offsetDays);
+  return formatLocalIso(d);
+}
+
+export function formatWeekdayShortId(dateStr: string): string {
+  const d = parseLocalDate(dateStr);
+  return WEEKDAYS_SHORT_ID[d.getDay()];
+}
+
+export function formatDayMonthShortId(dateStr: string): string {
+  const d = parseLocalDate(dateStr);
+  return `${d.getDate()} ${MONTHS_SHORT_ID[d.getMonth()]}`;
+}
+
+export function formatWeekdayDateShortId(dateStr: string): string {
+  return `${formatWeekdayShortId(dateStr)}, ${formatDayMonthShortId(dateStr)}`;
+}
+
+export function getNextMondayIso(now = new Date()): string {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const day = d.getDay(); // 0=Min, 1=Sen, ...
+  const daysUntilNextMonday = ((8 - day) % 7) || 7;
+  d.setDate(d.getDate() + daysUntilNextMonday);
+  return formatLocalIso(d);
 }
 
 export function formatShortDateId(dateStr: string): string {
@@ -97,6 +126,7 @@ export function getDefaultTargetConfig(level: JlptLevel = 'n2', now = new Date()
     sessionType: next.sessionType,
     targetDate: next.dateStr,
     customPace: null,
+    startDate: getTodayIso(now),
   };
 }
 
