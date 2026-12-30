@@ -269,7 +269,7 @@ export function BunpouView({
               }`}
             >
               {showFg ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-              Ruby
+              Furigana
             </button>
             <button
               type="button"
@@ -568,7 +568,7 @@ export function BunpouView({
                 aria-label="Toggle furigana"
               >
                 {showFg ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                <span>Ruby</span>
+                <span>Furigana</span>
               </button>
               {isSim && (
                 <button

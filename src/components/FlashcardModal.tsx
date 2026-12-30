@@ -120,7 +120,7 @@ export function FlashcardModal({
             aria-label="Toggle furigana"
           >
             {showFurigana ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            <span>Ruby</span>
+            <span>Furigana</span>
           </button>
           <button
             type="button"
