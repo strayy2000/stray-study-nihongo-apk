@@ -30,8 +30,10 @@ chmod +x gradlew
 ```
 File APK hasil build berada di `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-## Auto-Build via GitHub Actions
-Setiap push ke branch `main` (atau dijalankan manual lewat **Run workflow**), workflow **Build Android APK** (`.github/workflows/build-apk.yml`) akan otomatis meng-compile APK terbaru. Untuk mengunduhnya:
-1. Buka tab **Actions** di repositori ini.
-2. Pilih run **Build Android APK** terbaru yang berstatus sukses.
-3. Unduh file **`StrayStudyNihongo-debug-apk`** di bagian **Artifacts**.
+## Download Langsung APK (Tanpa `.zip`)
+Setiap push ke branch `main` (atau dijalankan manual lewat **Run workflow**), workflow **Build Android APK** (`.github/workflows/build-apk.yml`) otomatis meng-compile dan memperbarui file APK langsung di GitHub Releases:
+
+- **Download 1 klik (`.apk` langsung):** https://github.com/strayy2000/stray-study-nihongo-apk/releases/latest/download/StrayStudyNihongo.apk
+- **Halaman Releases:** https://github.com/strayy2000/stray-study-nihongo-apk/releases/latest
+
+*(Cadangan: artifact `.zip` juga tetap tersedia di tab **Actions → Build Android APK → Artifacts**.)*
