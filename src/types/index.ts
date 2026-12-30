@@ -1,0 +1,163 @@
+export type JlptLevel = 'n4' | 'n3' | 'n2';
+export type StudyMode = 'kotoba' | 'bunpou';
+export type N4Mode = 'minna' | 'egg';
+export type DatasetKey = 'n4-minna' | 'n4-egg' | 'n3' | 'n2';
+export type MainTab = 'beranda' | 'kotoba' | 'bunpou' | 'simulasi';
+export type ThemeId = 'blue' | 'dark' | 'green' | 'purple';
+
+export interface KotobaWord {
+  no: number;
+  word: string;
+  reading: string;
+  meaning: string;
+  examples: [string, string][]; // [jpWithRuby, idTranslation]
+}
+
+export interface QuizQuestion {
+  section?: string;
+  prompt: string;
+  choices: string[];
+  answer: number;
+  translation?: string;
+  explanation?: string;
+  word?: { no?: number; word?: string; reading?: string; meaning?: string };
+  underline?: string | string[];
+  day?: number;
+  isAuto?: boolean;
+}
+
+export interface KotobaDataset {
+  level: JlptLevel;
+  mode?: N4Mode;
+  dayLabel: string; // "Hari" | "Bab"
+  dayOffset: number; // 0 or 25
+  days: Record<string, KotobaWord[]>;
+  quizzes: Record<string, QuizQuestion[]>;
+  mixQuizzes: Record<string, QuizQuestion[]>;
+}
+
+export interface GrammarEntry {
+  id: number;
+  t: string; // pattern title
+  a: string; // short meaning
+  ab: string[]; // bullet explanation (may contain HTML/furigana)
+  r: [string, string[]][]; // formation rules: [ruleLabel, [examples...]]
+  c: [string, string][]; // example sentences: [jp, id]
+  n?: string; // optional note
+  k?: string; // optional extra note
+}
+
+export interface BunpouChapter {
+  num: number;
+  label: string; // "Bab 1" or "Bab 26"
+  title: string;
+  jpTitle: string;
+  desc: string;
+  grammarIds: number[];
+  shortQuiz: Array<{
+    prompt: string;
+    choices: string[];
+    answer: number;
+    explanation: string;
+    translation?: string;
+    mondai?: number;
+  }>;
+  simQuiz: Array<{
+    prompt: string;
+    choices: string[];
+    answer: number;
+    explanation: string;
+    translation?: string;
+    mondai?: number;
+  }>;
+}
+
+export interface BunpouDataset {
+  level: JlptLevel;
+  chapters: BunpouChapter[];
+  grammars: Record<string, GrammarEntry>;
+}
+
+export interface SearchIndex {
+  // [datasetKey, dayNum, no, word, reading, meaning]
+  kotoba: [DatasetKey, number, number, string, string, string][];
+  // [level, chapterNum, grammarId, title, meaning]
+  bunpou: [JlptLevel, number, number, string, string][];
+}
+
+export interface FlashcardProgressItem {
+  type: 'learning' | 'review';
+  due: number;
+  interval: number;
+  lastReviewed: number;
+  reps: number;
+  lastRating: string;
+}
+
+export interface TargetJlptConfig {
+  level: JlptLevel;
+  sessionType: 'july' | 'december' | 'custom';
+  targetDate: string; // YYYY-MM-DD
+  customPace: number | null;
+}
+
+export interface DifficultWord {
+  key: string; // `${dataset}:${day}:${no}`
+  dataset: DatasetKey;
+  day: number;
+  no: number;
+  word: string;
+  reading: string;
+  meaning: string;
+  count: number;
+  updatedAt: number;
+}
+
+export interface QuizHistoryWrongItem {
+  prompt: string;
+  selected: string;
+  correct: string;
+  explanation?: string;
+  translation?: string;
+}
+
+export interface QuizHistoryItem {
+  id: string;
+  date: string; // ISO
+  mode: 'kotoba' | 'bunpou';
+  level: JlptLevel;
+  dataset?: DatasetKey;
+  title: string;
+  score: number; // 0..100
+  correct: number;
+  total: number;
+  durationSec: number;
+  wrongItems: QuizHistoryWrongItem[];
+}
+
+export interface AppSettings {
+  theme: ThemeId;
+  reminderEnabled: boolean;
+  reminderTime: string; // "HH:MM"
+  ttsRate: 1.0 | 0.8;
+}
+
+export interface ApkUserData {
+  targetJlpt: TargetJlptConfig;
+  difficultWords: Record<string, DifficultWord>;
+  quizHistory: QuizHistoryItem[];
+  dailyLearned: Record<string, number>; // "YYYY-MM-DD" -> count
+  settings: AppSettings;
+  updatedAt: number;
+}
+
+export interface FlashcardLaunchState {
+  dataset: DatasetKey;
+  day: number;
+  words: KotobaWord[];
+  initialIndex: number;
+  initialFlipped: boolean;
+  title: string;
+  isDifficultDeck?: boolean;
+  difficultKeys?: string[]; // matching words indices -> difficultKey
+}

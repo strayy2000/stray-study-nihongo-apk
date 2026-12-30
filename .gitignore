@@ -1,0 +1,8 @@
+node_modules/
+dist/
+source-web/
+tsconfig.tsbuildinfo
+*.log
+*.apk
+*.aab
+.DS_Store

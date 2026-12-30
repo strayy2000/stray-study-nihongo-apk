@@ -1,0 +1,813 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
+import { StatusBar, Style } from '@capacitor/status-bar';
+import {
+  Home,
+  BookOpen,
+  Languages,
+  Trophy,
+  Search,
+  Cloud,
+  User,
+} from 'lucide-react';
+import type {
+  ApkUserData,
+  AppSettings,
+  BunpouDataset,
+  DatasetKey,
+  DifficultWord,
+  FlashcardLaunchState,
+  JlptLevel,
+  KotobaDataset,
+  KotobaWord,
+  MainTab,
+  N4Mode,
+  QuizHistoryItem,
+  SearchIndex,
+  StudyMode,
+  TargetJlptConfig,
+} from './types';
+import {
+  fetchAndMergeApkData,
+  fetchRemoteLearned,
+  getAccountLabel,
+  getStoredUser,
+  loadLocalApkData,
+  loadLocalLearned,
+  pushApkDataDebounced,
+  saveLocalLearned,
+  saveOneRemoteLearned,
+  setStoredUser,
+} from './services/firebase';
+import {
+  calcAutoPace,
+  calcDaysLeft,
+  getTodayIso,
+} from './services/jlptTarget';
+import { syncDailyReminder } from './services/notifications';
+import { HomeView } from './views/HomeView';
+import { KotobaView } from './views/KotobaView';
+import { BunpouView } from './views/BunpouView';
+import { SimulasiView } from './views/SimulasiView';
+import { FlashcardModal } from './components/FlashcardModal';
+import { TargetModal } from './components/TargetModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { SettingsModal } from './components/SettingsModal';
+
+const TOTAL_WORDS_BY_DATASET: Record<DatasetKey, number> = {
+  'n4-minna': 1154,
+  'n4-egg': 757,
+  n3: 2159,
+  n2: 3434,
+};
+
+const ALL_DATASETS: DatasetKey[] = ['n2', 'n3', 'n4-minna', 'n4-egg'];
+
+const THEME_BG: Record<AppSettings['theme'], string> = {
+  blue: '#F3F7FB',
+  dark: '#0F172A',
+  green: '#F2F8F5',
+  purple: '#F6F4FB',
+};
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<MainTab>('beranda');
+  const [mode, setMode] = useState<StudyMode>('kotoba');
+  const [level, setLevel] = useState<JlptLevel>('n2');
+  const [n4Mode, setN4Mode] = useState<N4Mode>('minna');
+  const [selectedDay, setSelectedDay] = useState(1);
+  const [bunpouChapter, setBunpouChapter] = useState<number | null>(null);
+  const [bunpouGrammarId, setBunpouGrammarId] = useState<number | null>(null);
+  const [simSubTab, setSimSubTab] = useState<'ujian' | 'sulit' | 'riwayat'>('ujian');
+
+  // Cached JSON datasets
+  const kotobaCache = useRef<Partial<Record<DatasetKey, KotobaDataset>>>({});
+  const bunpouCache = useRef<Partial<Record<JlptLevel, BunpouDataset>>>({});
+  const [kotobaVersion, setKotobaVersion] = useState(0);
+  const [bunpouVersion, setBunpouVersion] = useState(0);
+  const [searchIndex, setSearchIndex] = useState<SearchIndex | null>(null);
+
+  // Auth & synced progress
+  const [currentUser, setCurrentUser] = useState<string>(() => getStoredUser());
+  const [syncStatus, setSyncStatus] = useState<string>('Belum login (tersimpan lokal di HP)');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [learnedMaps, setLearnedMaps] = useState<Record<DatasetKey, Record<string, number[]>>>(() => {
+    const u = getStoredUser();
+    return {
+      n2: loadLocalLearned('n2', u),
+      n3: loadLocalLearned('n3', u),
+      'n4-minna': loadLocalLearned('n4-minna', u),
+      'n4-egg': loadLocalLearned('n4-egg', u),
+    };
+  });
+  const [userData, setUserData] = useState<ApkUserData>(() => loadLocalApkData(getStoredUser()));
+
+  // Modals & toast
+  const [flashcardState, setFlashcardState] = useState<FlashcardLaunchState | null>(null);
+  const [showTargetModal, setShowTargetModal] = useState(false);
+  const [showSearchModal, setShowSearchModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [reminderMessage, setReminderMessage] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const datasetKey: DatasetKey = useMemo(() => {
+    if (level === 'n4') return n4Mode === 'egg' ? 'n4-egg' : 'n4-minna';
+    return level;
+  }, [level, n4Mode]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  // Loaders
+  const loadKotobaDataset = useCallback(async (dk: DatasetKey): Promise<KotobaDataset | null> => {
+    if (kotobaCache.current[dk]) return kotobaCache.current[dk]!;
+    try {
+      const res = await fetch(`./data/kotoba-${dk}.json`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as KotobaDataset;
+      kotobaCache.current[dk] = json;
+      setKotobaVersion((v) => v + 1);
+      return json;
+    } catch (err) {
+      console.warn(`Failed loading kotoba-${dk}:`, err);
+      return null;
+    }
+  }, []);
+
+  const loadBunpouDataset = useCallback(async (lv: JlptLevel): Promise<BunpouDataset | null> => {
+    if (bunpouCache.current[lv]) return bunpouCache.current[lv]!;
+    try {
+      const res = await fetch(`./data/bunpou-${lv}.json`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as BunpouDataset;
+      bunpouCache.current[lv] = json;
+      setBunpouVersion((v) => v + 1);
+      return json;
+    } catch (err) {
+      console.warn(`Failed loading bunpou-${lv}:`, err);
+      return null;
+    }
+  }, []);
+
+  // Load active datasets & search index
+  useEffect(() => {
+    loadKotobaDataset(datasetKey);
+  }, [datasetKey, loadKotobaDataset]);
+
+  useEffect(() => {
+    loadBunpouDataset(level);
+  }, [level, loadBunpouDataset]);
+
+  useEffect(() => {
+    fetch('./data/search-index.json')
+      .then((r) => r.json())
+      .then((idx: SearchIndex) => setSearchIndex(idx))
+      .catch((e) => console.warn('Search index failed:', e));
+  }, []);
+
+  // Apply theme CSS attribute & Android StatusBar
+  useEffect(() => {
+    const theme = userData.settings.theme || 'blue';
+    document.documentElement.setAttribute('data-theme', theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', THEME_BG[theme]);
+    if (Capacitor.isNativePlatform()) {
+      StatusBar.setBackgroundColor({ color: THEME_BG[theme] }).catch(() => {});
+      StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light }).catch(() => {});
+    }
+  }, [userData.settings.theme]);
+
+  // Sync from Firebase on login / manual trigger
+  const syncAllFromCloud = useCallback(
+    async (username: string) => {
+      if (!username) return;
+      setIsSyncing(true);
+      setSyncStatus(`Menyinkronkan akun ${getAccountLabel(username)}…`);
+      try {
+        const [n2, n3, n4m, n4e, ext] = await Promise.all([
+          fetchRemoteLearned('n2', username),
+          fetchRemoteLearned('n3', username),
+          fetchRemoteLearned('n4-minna', username),
+          fetchRemoteLearned('n4-egg', username),
+          fetchAndMergeApkData(username),
+        ]);
+        setLearnedMaps({ n2, n3, 'n4-minna': n4m, 'n4-egg': n4e });
+        setUserData(ext);
+        setSyncStatus(`Tersinkron dengan Firebase (${getAccountLabel(username)})`);
+      } catch (err) {
+        console.warn('Cloud sync error:', err);
+        setSyncStatus('Gagal terhubung ke Firebase. Data lokal tetap aman.');
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (currentUser) {
+      syncAllFromCloud(currentUser);
+    }
+  }, [currentUser, syncAllFromCloud]);
+
+  // Android Hardware Back Button
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const subPromise = CapApp.addListener('backButton', () => {
+      if (flashcardState) {
+        setFlashcardState(null);
+      } else if (showSearchModal) {
+        setShowSearchModal(false);
+      } else if (showTargetModal) {
+        setShowTargetModal(false);
+      } else if (showSettingsModal) {
+        setShowSettingsModal(false);
+      } else if (activeTab === 'bunpou' && bunpouGrammarId !== null) {
+        setBunpouGrammarId(null);
+      } else if (activeTab === 'bunpou' && bunpouChapter !== null) {
+        setBunpouChapter(null);
+      } else if (activeTab !== 'beranda') {
+        setActiveTab('beranda');
+      } else {
+        CapApp.exitApp();
+      }
+    });
+    return () => {
+      subPromise.then((sub) => sub.remove()).catch(() => {});
+    };
+  }, [flashcardState, showSearchModal, showTargetModal, showSettingsModal, activeTab, bunpouGrammarId, bunpouChapter]);
+
+  // Derived stats
+  const activeKotoba = kotobaCache.current[datasetKey] || null;
+  const activeBunpou = bunpouCache.current[level] || null;
+  const activeLearned = learnedMaps[datasetKey] || {};
+  void kotobaVersion;
+  void bunpouVersion;
+
+  const wordStatsByLevel: Record<JlptLevel, { total: number; learned: number }> = useMemo(() => {
+    const countMap = (dk: DatasetKey) =>
+      Object.values(learnedMaps[dk] || {}).reduce((acc, arr) => acc + arr.length, 0);
+    return {
+      n2: { total: TOTAL_WORDS_BY_DATASET.n2, learned: countMap('n2') },
+      n3: { total: TOTAL_WORDS_BY_DATASET.n3, learned: countMap('n3') },
+      n4: {
+        total: TOTAL_WORDS_BY_DATASET['n4-minna'] + TOTAL_WORDS_BY_DATASET['n4-egg'],
+        learned: countMap('n4-minna') + countMap('n4-egg'),
+      },
+    };
+  }, [learnedMaps]);
+
+  const targetStats = wordStatsByLevel[userData.targetJlpt.level];
+  const todayIso = getTodayIso();
+  const todayLearnedCount = userData.dailyLearned[todayIso] || 0;
+
+  const difficultKeys = useMemo(
+    () => new Set(Object.keys(userData.difficultWords)),
+    [userData.difficultWords]
+  );
+
+  // Mutations
+  const updateUserData = useCallback(
+    (updater: (prev: ApkUserData) => ApkUserData) => {
+      setUserData((prev) => {
+        const next = updater(prev);
+        pushApkDataDebounced(currentUser, next);
+        return next;
+      });
+    },
+    [currentUser]
+  );
+
+  const isWordLearned = useCallback(
+    (dk: DatasetKey, day: number, no: number) =>
+      Boolean(learnedMaps[dk]?.[String(day)]?.includes(no)),
+    [learnedMaps]
+  );
+
+  const toggleLearned = useCallback(
+    (dk: DatasetKey, day: number, no: number, forceValue?: boolean) => {
+      const currentArr = learnedMaps[dk]?.[String(day)] || [];
+      const already = currentArr.includes(no);
+      const nextVal = forceValue !== undefined ? forceValue : !already;
+      if (nextVal === already) return;
+
+      const updatedDayArr = nextVal
+        ? [...currentArr, no]
+        : currentArr.filter((x) => x !== no);
+
+      const nextDatasetMap = {
+        ...(learnedMaps[dk] || {}),
+        [String(day)]: updatedDayArr,
+      };
+
+      setLearnedMaps((prev) => ({
+        ...prev,
+        [dk]: nextDatasetMap,
+      }));
+      saveLocalLearned(dk, currentUser, nextDatasetMap);
+
+      if (nextVal) {
+        updateUserData((prev) => ({
+          ...prev,
+          dailyLearned: {
+            ...prev.dailyLearned,
+            [getTodayIso()]: (prev.dailyLearned[getTodayIso()] || 0) + 1,
+          },
+        }));
+      }
+
+      if (currentUser) {
+        saveOneRemoteLearned(dk, currentUser, day, no, nextVal).catch((err) => {
+          console.warn('Failed writing learned word:', err);
+          showToast('Offline: tersimpan lokal, akan disinkronkan lagi.');
+        });
+      }
+    },
+    [learnedMaps, currentUser, updateUserData, showToast]
+  );
+
+  const markDifficult = useCallback(
+    (dk: DatasetKey, day: number, word: KotobaWord) => {
+      const key = `${dk}:${day}:${word.no}`;
+      updateUserData((prev) => {
+        const old = prev.difficultWords[key];
+        return {
+          ...prev,
+          difficultWords: {
+            ...prev.difficultWords,
+            [key]: {
+              key,
+              dataset: dk,
+              day,
+              no: word.no,
+              word: word.word,
+              reading: word.reading,
+              meaning: word.meaning,
+              count: (old?.count || 0) + 1,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+      showToast(`“${word.word}” masuk daftar Kata Sulit`);
+    },
+    [updateUserData, showToast]
+  );
+
+  const removeDifficult = useCallback(
+    (key: string) => {
+      updateUserData((prev) => {
+        const next = { ...prev.difficultWords };
+        delete next[key];
+        return { ...prev, difficultWords: next };
+      });
+    },
+    [updateUserData]
+  );
+
+  const saveQuizHistory = useCallback(
+    (item: QuizHistoryItem) => {
+      updateUserData((prev) => ({
+        ...prev,
+        quizHistory: [item, ...prev.quizHistory].slice(0, 100),
+      }));
+    },
+    [updateUserData]
+  );
+
+  const applyReminder = useCallback(
+    async (settings: AppSettings, target: TargetJlptConfig) => {
+      const st = wordStatsByLevel[target.level];
+      const daysLeft = calcDaysLeft(target.targetDate);
+      const autoPace = calcAutoPace(Math.max(0, st.total - st.learned), daysLeft);
+      const dailyGoal = Math.max(1, target.customPace ?? (autoPace || 15));
+      const res = await syncDailyReminder({
+        enabled: settings.reminderEnabled,
+        time: settings.reminderTime,
+        targetLevel: target.level,
+        daysLeft,
+        dailyGoal,
+      });
+      setReminderMessage(res.message);
+      return res;
+    },
+    [wordStatsByLevel]
+  );
+
+  const handleSaveTarget = useCallback(
+    async (cfg: TargetJlptConfig) => {
+      updateUserData((prev) => ({ ...prev, targetJlpt: cfg }));
+      setShowTargetModal(false);
+      showToast(`Target JLPT ${cfg.level.toUpperCase()} disimpan!`);
+      if (userData.settings.reminderEnabled) {
+        await applyReminder(userData.settings, cfg);
+      }
+    },
+    [updateUserData, userData.settings, applyReminder, showToast]
+  );
+
+  const handleUpdateSettings = useCallback(
+    async (partial: Partial<AppSettings>) => {
+      const nextSettings: AppSettings = { ...userData.settings, ...partial };
+      updateUserData((prev) => ({ ...prev, settings: nextSettings }));
+      if (partial.reminderEnabled !== undefined || partial.reminderTime !== undefined) {
+        const res = await applyReminder(nextSettings, userData.targetJlpt);
+        showToast(res.message);
+      }
+    },
+    [userData.settings, userData.targetJlpt, updateUserData, applyReminder, showToast]
+  );
+
+  const handleLoginSuccess = useCallback(
+    (username: string) => {
+      setStoredUser(username);
+      setCurrentUser(username);
+      setLearnedMaps({
+        n2: loadLocalLearned('n2', username),
+        n3: loadLocalLearned('n3', username),
+        'n4-minna': loadLocalLearned('n4-minna', username),
+        'n4-egg': loadLocalLearned('n4-egg', username),
+      });
+      setUserData(loadLocalApkData(username));
+      showToast(`Berhasil login sebagai ${getAccountLabel(username)}!`);
+    },
+    [showToast]
+  );
+
+  const handleLogout = useCallback(() => {
+    setStoredUser('');
+    setCurrentUser('');
+    setSyncStatus('Belum login (tersimpan lokal di HP)');
+    setLearnedMaps({
+      n2: loadLocalLearned('n2', ''),
+      n3: loadLocalLearned('n3', ''),
+      'n4-minna': loadLocalLearned('n4-minna', ''),
+      'n4-egg': loadLocalLearned('n4-egg', ''),
+    });
+    setUserData(loadLocalApkData(''));
+    showToast('Keluar dari akun.');
+  }, [showToast]);
+
+  // Open Kotoba row -> Flashcard BACK side (contoh kalimat)
+  const openKotobaWordExamples = useCallback(
+    async (dk: DatasetKey, day: number, no: number) => {
+      const ds = await loadKotobaDataset(dk);
+      if (!ds) return;
+      const words = ds.days[String(day)] || [];
+      const idx = Math.max(
+        0,
+        words.findIndex((w) => w.no === no)
+      );
+      setShowSearchModal(false);
+      setFlashcardState({
+        dataset: dk,
+        day,
+        words,
+        initialIndex: idx,
+        initialFlipped: true, // Always open back side (contoh kalimat)!
+        title: `${ds.level.toUpperCase()} · ${ds.dayLabel} ${day + ds.dayOffset}`,
+      });
+    },
+    [loadKotobaDataset]
+  );
+
+  const openDifficultFlashcard = useCallback(async () => {
+    const list = Object.values(userData.difficultWords).sort(
+      (a, b) => b.updatedAt - a.updatedAt
+    );
+    if (!list.length) return;
+    // Ensure datasets are loaded so examples show up on back side
+    await Promise.all(ALL_DATASETS.map((dk) => loadKotobaDataset(dk)));
+    const words: KotobaWord[] = list.map((d) => {
+      const found = kotobaCache.current[d.dataset]?.days[String(d.day)]?.find(
+        (w) => w.no === d.no
+      );
+      return (
+        found || {
+          no: d.no,
+          word: d.word,
+          reading: d.reading,
+          meaning: d.meaning,
+          examples: [],
+        }
+      );
+    });
+    setFlashcardState({
+      dataset: list[0].dataset,
+      day: list[0].day,
+      words,
+      initialIndex: 0,
+      initialFlipped: false,
+      title: `Daftar Kata Sulit (${words.length})`,
+      isDifficultDeck: true,
+      difficultKeys: list.map((x) => x.key),
+    });
+  }, [userData.difficultWords, loadKotobaDataset]);
+
+  // Dynamic header title
+  const headerTitle =
+    activeTab === 'bunpou' || mode === 'bunpou'
+      ? `BUNPOU ${level.toUpperCase()}`
+      : `KOTOBA ${level.toUpperCase()}`;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-canvas text-[var(--ink-body)]">
+      {/* Top App Bar */}
+      <header className="sticky top-0 z-30 bg-canvas/95 backdrop-blur-sm px-[14px] pt-3 pb-2 safe-top flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="text-[22px] font-extrabold text-ink leading-tight tracking-tight truncate">
+            {headerTitle}
+          </h1>
+          <p className="text-xs text-muted leading-tight">Stray Study Nihongo</p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSearchModal(true)}
+            className="w-9 h-9 rounded-full flex items-center justify-center bg-surface border border-line text-ink"
+            aria-label="Pencarian global"
+          >
+            <Search className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => (currentUser ? syncAllFromCloud(currentUser) : setShowSettingsModal(true))}
+            className="w-9 h-9 rounded-full flex items-center justify-center bg-surface border border-line text-ink"
+            aria-label="Status sinkronisasi cloud"
+          >
+            <Cloud
+              className={`w-[18px] h-[18px] ${
+                currentUser ? 'text-primary' : 'text-muted'
+              } ${isSyncing ? 'animate-pulse' : ''}`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSettingsModal(true)}
+            className="w-9 h-9 rounded-full flex items-center justify-center bg-navy text-navy-text text-xs font-bold border border-line"
+            aria-label="Akun dan pengaturan"
+          >
+            {currentUser ? getAccountLabel(currentUser).slice(0, 2).toUpperCase() : <User className="w-[18px] h-[18px]" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 pb-[76px]">
+        {activeTab === 'beranda' && (
+          <HomeView
+            mode={mode}
+            level={level}
+            n4Mode={n4Mode}
+            datasetKey={datasetKey}
+            kotobaData={activeKotoba}
+            bunpouData={activeBunpou}
+            learnedMap={activeLearned}
+            targetConfig={userData.targetJlpt}
+            targetStats={targetStats}
+            todayLearnedCount={todayLearnedCount}
+            difficultCount={Object.keys(userData.difficultWords).length}
+            historyCount={userData.quizHistory.length}
+            onChangeMode={(m) => setMode(m)}
+            onChangeLevel={(lv) => {
+              setLevel(lv);
+              setSelectedDay(1);
+              setBunpouChapter(null);
+              setBunpouGrammarId(null);
+            }}
+            onChangeN4Mode={(m) => {
+              setN4Mode(m);
+              setSelectedDay(1);
+            }}
+            onLockedTap={(lv) =>
+              showToast(`Materi ${lv} belum dibuat — segera hadir!`)
+            }
+            onOpenTargetModal={() => setShowTargetModal(true)}
+            onOpenFlashcardPicker={() => {
+              const words = activeKotoba?.days[String(selectedDay)] || [];
+              if (words.length) {
+                setFlashcardState({
+                  dataset: datasetKey,
+                  day: selectedDay,
+                  words,
+                  initialIndex: 0,
+                  initialFlipped: false,
+                  title: `${level.toUpperCase()} · ${activeKotoba?.dayLabel || 'Hari'} ${
+                    selectedDay + (activeKotoba?.dayOffset || 0)
+                  }`,
+                });
+              }
+            }}
+            onOpenDay={(dNum) => {
+              setSelectedDay(dNum);
+              setMode('kotoba');
+              setActiveTab('kotoba');
+            }}
+            onOpenBunpouChapter={(chNum) => {
+              setMode('bunpou');
+              setBunpouChapter(chNum);
+              setBunpouGrammarId(null);
+              setActiveTab('bunpou');
+            }}
+            onOpenDifficult={() => {
+              setSimSubTab('sulit');
+              setActiveTab('simulasi');
+            }}
+            onOpenHistory={() => {
+              setSimSubTab('riwayat');
+              setActiveTab('simulasi');
+            }}
+          />
+        )}
+
+        {activeTab === 'kotoba' && (
+          <KotobaView
+            datasetKey={datasetKey}
+            data={activeKotoba}
+            selectedDay={selectedDay}
+            learnedMap={activeLearned}
+            difficultKeys={difficultKeys}
+            ttsRate={userData.settings.ttsRate}
+            onChangeDay={(d) => setSelectedDay(d)}
+            onToggleLearned={(day, no) => toggleLearned(datasetKey, day, no)}
+            onOpenWordExamples={(words, idx, day) =>
+              setFlashcardState({
+                dataset: datasetKey,
+                day,
+                words,
+                initialIndex: idx,
+                initialFlipped: true, // CRITICAL: directly show contoh kalimat (back side)!
+                title: `${level.toUpperCase()} · ${activeKotoba?.dayLabel || 'Hari'} ${
+                  day + (activeKotoba?.dayOffset || 0)
+                }`,
+              })
+            }
+            onOpenDayFlashcard={(words, day) =>
+              setFlashcardState({
+                dataset: datasetKey,
+                day,
+                words,
+                initialIndex: 0,
+                initialFlipped: false,
+                title: `${level.toUpperCase()} · ${activeKotoba?.dayLabel || 'Hari'} ${
+                  day + (activeKotoba?.dayOffset || 0)
+                }`,
+              })
+            }
+            onOpenGlobalSearch={() => setShowSearchModal(true)}
+          />
+        )}
+
+        {activeTab === 'bunpou' && (
+          <BunpouView
+            level={level}
+            data={activeBunpou}
+            selectedChapter={bunpouChapter}
+            selectedGrammarId={bunpouGrammarId}
+            ttsRate={userData.settings.ttsRate}
+            onChangeLevel={(lv) => {
+              setLevel(lv);
+              setBunpouChapter(null);
+              setBunpouGrammarId(null);
+            }}
+            onSelectChapter={(ch) => setBunpouChapter(ch)}
+            onSelectGrammar={(gid) => setBunpouGrammarId(gid)}
+            onSaveQuizHistory={saveQuizHistory}
+          />
+        )}
+
+        {activeTab === 'simulasi' && (
+          <SimulasiView
+            datasetKey={datasetKey}
+            data={activeKotoba}
+            difficultWords={userData.difficultWords}
+            quizHistory={userData.quizHistory}
+            ttsRate={userData.settings.ttsRate}
+            initialSubTab={simSubTab}
+            onSaveQuizHistory={saveQuizHistory}
+            onAddDifficult={markDifficult}
+            onRemoveDifficult={removeDifficult}
+            onLaunchDifficultFlashcard={openDifficultFlashcard}
+            onOpenWordFromDifficult={(item: DifficultWord) =>
+              openKotobaWordExamples(item.dataset, item.day, item.no)
+            }
+          />
+        )}
+      </main>
+
+      {/* Edge-to-Edge Flat Material 3 Bottom Navigation Bar */}
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-30 bg-surface border-t border-line safe-bottom"
+        aria-label="Navigasi utama"
+      >
+        <div className="grid grid-cols-4 h-[62px]">
+          {(
+            [
+              ['beranda', 'Beranda', Home],
+              ['kotoba', 'Kotoba', BookOpen],
+              ['bunpou', 'Bunpou', Languages],
+              ['simulasi', 'Simulasi', Trophy],
+            ] as const
+          ).map(([id, label, Icon]) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  if (id === 'simulasi') setSimSubTab('ujian');
+                  setActiveTab(id);
+                }}
+                className="flex flex-col items-center justify-center gap-0.5"
+              >
+                <span
+                  className={`px-4 py-1 rounded-full transition ${
+                    active ? 'bg-primary-soft text-ink' : 'text-muted'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
+                </span>
+                <span
+                  className={`text-[11px] leading-none ${
+                    active ? 'font-bold text-ink' : 'font-medium text-muted'
+                  }`}
+                >
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Toast */}
+      {toast && (
+        <div className="fixed top-[72px] left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-full bg-navy text-navy-text text-xs font-semibold shadow-lg whitespace-nowrap max-w-[92vw] truncate pointer-events-none">
+          {toast}
+        </div>
+      )}
+
+      {/* Modals */}
+      {flashcardState && (
+        <FlashcardModal
+          state={flashcardState}
+          ttsRate={userData.settings.ttsRate}
+          isWordLearned={isWordLearned}
+          onToggleLearned={toggleLearned}
+          onMarkDifficult={markDifficult}
+          onRemoveDifficult={removeDifficult}
+          onClose={() => setFlashcardState(null)}
+        />
+      )}
+
+      {showTargetModal && (
+        <TargetModal
+          currentConfig={userData.targetJlpt}
+          wordStatsByLevel={wordStatsByLevel}
+          onSave={handleSaveTarget}
+          onClose={() => setShowTargetModal(false)}
+        />
+      )}
+
+      {showSearchModal && (
+        <GlobalSearchModal
+          index={searchIndex}
+          ttsRate={userData.settings.ttsRate}
+          onSelectKotoba={(ds, day, no) => openKotobaWordExamples(ds, day, no)}
+          onSelectBunpou={async (lv, chNum, gid) => {
+            await loadBunpouDataset(lv);
+            setLevel(lv);
+            setMode('bunpou');
+            setBunpouChapter(chNum);
+            setBunpouGrammarId(gid);
+            setShowSearchModal(false);
+            setActiveTab('bunpou');
+          }}
+          onClose={() => setShowSearchModal(false)}
+        />
+      )}
+
+      {showSettingsModal && (
+        <SettingsModal
+          currentUser={currentUser}
+          syncStatus={syncStatus}
+          isSyncing={isSyncing}
+          settings={userData.settings}
+          reminderMessage={reminderMessage}
+          onLoginSuccess={handleLoginSuccess}
+          onLogout={handleLogout}
+          onManualSync={() => syncAllFromCloud(currentUser)}
+          onUpdateSettings={handleUpdateSettings}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;
