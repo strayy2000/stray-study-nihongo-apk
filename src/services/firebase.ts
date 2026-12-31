@@ -169,6 +169,35 @@ export async function registerAccount(
   }
 }
 
+/** Fetch only registered custom account names (excludes U1/U2). Uses ?shallow=true so PINs are never downloaded. */
+export async function fetchAccountNames(): Promise<{
+  ok: boolean;
+  names: string[];
+  error?: string;
+}> {
+  try {
+    const r = await fetch(`${FIREBASE_DB_URL}/kotoba_n3_sync/accounts.json?shallow=true`, {
+      cache: 'no-store',
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (!data || typeof data !== 'object') {
+      return { ok: true, names: [] };
+    }
+    const names = Object.keys(data as Record<string, unknown>)
+      .filter((k) => k && !(k in FIXED_ACCOUNTS))
+      .sort((a, b) => a.localeCompare(b));
+    return { ok: true, names };
+  } catch (err) {
+    console.warn('Fetch account names failed:', err);
+    return {
+      ok: false,
+      names: [],
+      error: 'Gagal memuat daftar nama akun. Periksa koneksi internet.',
+    };
+  }
+}
+
 /** Parse Firebase RTDB progress (handles both sparse boolean arrays and keyed boolean objects). */
 export function normalizeRemoteProgress(value: unknown): Record<string, number[]> {
   const result: Record<string, number[]> = {};

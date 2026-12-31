@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Cloud,
@@ -8,10 +8,15 @@ import {
   Bell,
   Volume2,
   User,
+  Search,
+  Lock,
+  Info,
+  ChevronRight,
 } from 'lucide-react';
 import type { AppSettings, ThemeId } from '../types';
 import {
   FIXED_ACCOUNTS,
+  fetchAccountNames,
   getAccountLabel,
   loginAccount,
   registerAccount,
@@ -50,19 +55,76 @@ export function SettingsModal({
   onUpdateSettings,
   onClose,
 }: SettingsModalProps) {
-  const [authTab, setAuthTab] = useState<'preset' | 'other'>('preset');
-  const [presetUser, setPresetUser] = useState<'user1' | 'user2'>('user1');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [accountType, setAccountType] = useState<'custom' | 'user1' | 'user2'>('custom');
   const [customName, setCustomName] = useState('');
   const [password, setPassword] = useState('');
   const [authErr, setAuthErr] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function handleLogin(register = false) {
+  const [showNameSearch, setShowNameSearch] = useState(false);
+  const [accountNames, setAccountNames] = useState<string[] | null>(null);
+  const [loadingNames, setLoadingNames] = useState(false);
+  const [nameSearchErr, setNameSearchErr] = useState('');
+  const [showForgotHelp, setShowForgotHelp] = useState(false);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isPresetLogin = authMode === 'login' && accountType !== 'custom';
+  const trimmedName = customName.trim().toLowerCase();
+  const hasMinQuery = trimmedName.length >= 2;
+
+  const filteredNames = useMemo(() => {
+    if (!hasMinQuery) return [];
+    const list = accountNames || [];
+    return list.filter((n) => n.toLowerCase().includes(trimmedName));
+  }, [accountNames, hasMinQuery, trimmedName]);
+
+  async function loadAccountNames() {
+    setLoadingNames(true);
+    setNameSearchErr('');
+    try {
+      const res = await fetchAccountNames();
+      if (res.ok) {
+        setAccountNames(res.names);
+      } else {
+        setNameSearchErr(res.error || 'Gagal memuat daftar nama akun.');
+      }
+    } finally {
+      setLoadingNames(false);
+    }
+  }
+
+  useEffect(() => {
+    if (showNameSearch && hasMinQuery && accountNames === null && !loadingNames && !nameSearchErr) {
+      void loadAccountNames();
+    }
+  }, [showNameSearch, hasMinQuery, accountNames, loadingNames, nameSearchErr]);
+
+  function handleCariClick() {
+    if (!showNameSearch) {
+      setShowNameSearch(true);
+    } else if (hasMinQuery) {
+      void loadAccountNames();
+    } else {
+      setShowNameSearch(false);
+    }
+  }
+
+  async function handleSubmit() {
     setAuthErr('');
     setBusy(true);
     try {
-      if (authTab === 'preset') {
-        const res = await loginAccount(presetUser, password, true);
+      if (authMode === 'register') {
+        const res = await registerAccount(customName, password);
+        if (!res.ok || !res.username) {
+          setAuthErr(res.error || 'Gagal mendaftar akun.');
+        } else {
+          setPassword('');
+          setCustomName('');
+          onLoginSuccess(res.username);
+        }
+      } else if (accountType !== 'custom') {
+        const res = await loginAccount(accountType, password, true);
         if (!res.ok || !res.username) {
           setAuthErr(res.error || 'Gagal login.');
         } else {
@@ -70,11 +132,9 @@ export function SettingsModal({
           onLoginSuccess(res.username);
         }
       } else {
-        const res = register
-          ? await registerAccount(customName, password)
-          : await loginAccount(customName, password, false);
+        const res = await loginAccount(customName, password, false);
         if (!res.ok || !res.username) {
-          setAuthErr(res.error || 'Gagal memproses akun.');
+          setAuthErr(res.error || 'Gagal login.');
         } else {
           setPassword('');
           setCustomName('');
@@ -152,97 +212,309 @@ export function SettingsModal({
               </div>
             </div>
           ) : (
-            <div className="space-y-3">
-              <p className="text-xs text-muted">
-                Masuk pakai akun yang sama seperti di website agar semua progres hafalan lamamu langsung muncul.
-              </p>
-
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-subtle">
+            <div className="space-y-4">
+              {/* Underline Tabs: Masuk | Daftar Baru */}
+              <div className="flex items-center gap-6 border-b border-line">
                 <button
                   type="button"
                   onClick={() => {
-                    setAuthTab('preset');
+                    setAuthMode('login');
                     setAuthErr('');
-                    setPassword('');
+                    setShowNameSearch(false);
                   }}
-                  className={`py-1.5 rounded-lg text-xs font-bold transition ${
-                    authTab === 'preset' ? 'bg-surface text-ink shadow-sm' : 'text-muted'
+                  className={`relative pb-2.5 text-sm transition ${
+                    authMode === 'login'
+                      ? 'text-ink font-extrabold'
+                      : 'text-muted font-semibold hover:text-ink'
                   }`}
                 >
-                  U1 / U2
+                  Masuk
+                  {authMode === 'login' && (
+                    <span className="absolute left-0 right-0 -bottom-px h-[2.5px] rounded-full bg-navy" />
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setAuthTab('other');
+                    setAuthMode('register');
                     setAuthErr('');
-                    setPassword('');
+                    setShowNameSearch(false);
+                    setShowForgotHelp(false);
                   }}
-                  className={`py-1.5 rounded-lg text-xs font-bold transition ${
-                    authTab === 'other' ? 'bg-surface text-ink shadow-sm' : 'text-muted'
+                  className={`relative pb-2.5 text-sm transition ${
+                    authMode === 'register'
+                      ? 'text-ink font-extrabold'
+                      : 'text-muted font-semibold hover:text-ink'
                   }`}
                 >
-                  Akun Lain / Daftar
+                  Daftar Baru
+                  {authMode === 'register' && (
+                    <span className="absolute left-0 right-0 -bottom-px h-[2.5px] rounded-full bg-navy" />
+                  )}
                 </button>
               </div>
 
-              {authTab === 'preset' ? (
-                <div className="grid grid-cols-2 gap-2">
-                  {(Object.keys(FIXED_ACCOUNTS) as Array<'user1' | 'user2'>).map((u) => (
-                    <button
-                      key={u}
-                      type="button"
-                      onClick={() => setPresetUser(u)}
-                      className={`py-2 rounded-xl text-xs font-bold border ${
-                        presetUser === u
-                          ? 'bg-navy text-navy-text border-navy'
-                          : 'bg-surface text-ink border-line'
-                      }`}
-                    >
-                      {FIXED_ACCOUNTS[u]} ({u})
-                    </button>
-                  ))}
+              {/* Slim Account Type Chips (Masuk only) */}
+              {authMode === 'login' && (
+                <div className="flex items-center gap-2">
+                  {(
+                    [
+                      ['custom', 'Akun Saya'],
+                      ['user1', 'U1'],
+                      ['user2', 'U2'],
+                    ] as const
+                  ).map(([val, label]) => {
+                    const active = accountType === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          setAccountType(val);
+                          setAuthErr('');
+                          if (val !== 'custom') {
+                            setShowNameSearch(false);
+                            setPassword('');
+                          }
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full border text-xs font-bold transition ${
+                          active
+                            ? 'bg-navy text-navy-text border-navy'
+                            : 'bg-surface text-muted border-line hover:text-ink'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : (
-                <input
-                  type="text"
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  placeholder="Nama akun (3–16 huruf kecil/angka/_)"
-                  className="w-full px-3 py-2.5 rounded-xl border border-line bg-canvas text-ink text-sm focus:outline-none focus:border-primary"
-                />
               )}
 
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={authTab === 'preset' ? 'Password akun' : 'PIN (4–8 angka)'}
-                className="w-full px-3 py-2.5 rounded-xl border border-line bg-canvas text-ink text-sm focus:outline-none focus:border-primary"
-              />
+              {/* Account Name Input (+ inline Cari & hairline list) */}
+              {isPresetLogin ? (
+                <p className="text-xs text-muted leading-relaxed">
+                  Masuk ke akun bawaan{' '}
+                  <strong className="text-ink">
+                    {FIXED_ACCOUNTS[accountType]} ({accountType})
+                  </strong>
+                  .
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-bold text-ink">Nama akun</span>
+                    {authMode === 'register' && (
+                      <span className="text-[11px] text-muted">
+                        3–16 huruf kecil, angka, atau _
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 rounded-[14px] border border-line bg-canvas px-3 py-1.5 transition focus-within:border-primary focus-within:bg-surface">
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setCustomName(v);
+                        if (v.trim().length < 2) setShowNameSearch(false);
+                      }}
+                      placeholder={
+                        authMode === 'register'
+                          ? 'Contoh: budi_jp'
+                          : 'Ketik atau cari nama akun…'
+                      }
+                      aria-label="Nama akun"
+                      className="flex-1 min-w-0 py-1.5 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+                    />
+                    {authMode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={handleCariClick}
+                        aria-expanded={showNameSearch}
+                        className="px-2.5 py-1.5 rounded-[10px] bg-primary-soft text-accent text-xs font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
+                      >
+                        <Search className="w-3.5 h-3.5 shrink-0" />
+                        <span>Cari</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {authMode === 'login' && showNameSearch && (
+                    <div className="rounded-2xl border border-line bg-surface overflow-hidden shadow-sm">
+                      {!hasMinQuery ? (
+                        <div className="px-3.5 py-3 text-xs text-muted text-center">
+                          Ketik minimal 2 huruf nama akun di atas untuk mencari.
+                        </div>
+                      ) : loadingNames ? (
+                        <div className="px-3.5 py-3 text-xs text-muted text-center">
+                          Mencari nama akun…
+                        </div>
+                      ) : nameSearchErr ? (
+                        <div className="px-3.5 py-3 text-center space-y-2">
+                          <div className="text-xs font-semibold text-danger">
+                            {nameSearchErr}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void loadAccountNames()}
+                            className="px-3 py-1 rounded-full border border-line bg-subtle text-[11px] font-bold text-ink"
+                          >
+                            Coba lagi
+                          </button>
+                        </div>
+                      ) : filteredNames.length === 0 ? (
+                        <div className="px-3.5 py-3 text-xs text-muted text-center">
+                          Nama akun tidak ditemukan.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="max-h-52 overflow-y-auto divide-y divide-line">
+                            {filteredNames.slice(0, 10).map((name, idx) => (
+                              <button
+                                key={name}
+                                type="button"
+                                onClick={() => {
+                                  setCustomName(name);
+                                  setShowNameSearch(false);
+                                  setAuthErr('');
+                                  setTimeout(() => pinInputRef.current?.focus(), 50);
+                                }}
+                                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-subtle active:bg-subtle transition"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span
+                                    className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                                      idx % 2 === 0
+                                        ? 'bg-success-soft text-success'
+                                        : 'bg-primary-soft text-accent'
+                                    }`}
+                                  >
+                                    {name.charAt(0).toUpperCase()}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="text-[13.5px] font-bold text-ink truncate">
+                                      {name}
+                                    </div>
+                                    <div className="text-[11px] text-muted">
+                                      Ketuk untuk pilih
+                                    </div>
+                                  </div>
+                                </div>
+                                <ChevronRight className="w-4 h-4 text-muted shrink-0" />
+                              </button>
+                            ))}
+                          </div>
+                          <div className="px-3.5 py-2 bg-subtle border-t border-line flex items-center justify-between text-[11px] text-muted">
+                            <span>
+                              {filteredNames.length > 10
+                                ? `Menampilkan 10 dari ${filteredNames.length} cocok`
+                                : `${filteredNames.length} akun cocok`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowNameSearch(false)}
+                              className="font-bold text-accent"
+                            >
+                              Tutup
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PIN / Password Input */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-ink">
+                    {isPresetLogin ? 'Password akun' : 'PIN (4–8 angka)'}
+                  </span>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotHelp((v) => !v)}
+                      aria-expanded={showForgotHelp}
+                      className="text-xs font-bold text-accent hover:underline"
+                    >
+                      Lupa?
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5 rounded-[14px] border border-line bg-canvas px-3 py-2.5 transition focus-within:border-primary focus-within:bg-surface">
+                  <Lock className="w-4 h-4 text-muted shrink-0" />
+                  <input
+                    ref={pinInputRef}
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !busy) void handleSubmit();
+                    }}
+                    placeholder={
+                      isPresetLogin ? 'Masukkan password akun' : 'Masukkan PIN kamu'
+                    }
+                    className="flex-1 min-w-0 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+                  />
+                </div>
+              </div>
 
               {authErr && <div className="text-xs font-semibold text-danger">{authErr}</div>}
 
-              <div className={authTab === 'other' ? 'grid grid-cols-2 gap-2' : ''}>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleLogin(false)}
-                  className="w-full py-2.5 rounded-xl text-xs font-bold bg-primary text-white disabled:opacity-60"
-                >
-                  {busy ? 'Memproses…' : 'Login'}
-                </button>
-                {authTab === 'other' && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleLogin(true)}
-                    className="w-full py-2.5 rounded-xl text-xs font-bold border border-primary bg-primary-soft text-accent disabled:opacity-60"
-                  >
-                    Daftar Baru
-                  </button>
-                )}
-              </div>
+              {/* Single Full-Width Pill CTA */}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSubmit()}
+                className={`w-full py-3 rounded-full text-xs font-extrabold shadow-sm active:scale-[0.99] transition disabled:opacity-60 ${
+                  authMode === 'register'
+                    ? 'bg-primary text-white'
+                    : 'bg-navy text-navy-text'
+                }`}
+              >
+                {busy
+                  ? 'Memproses…'
+                  : authMode === 'register'
+                    ? 'Daftar Akun Baru'
+                    : 'Masuk ke Akun'}
+              </button>
+
+              {/* Clean Footer Help Strip / Soft Admin Callout */}
+              {authMode === 'login' &&
+                (showForgotHelp ? (
+                  <div className="rounded-2xl bg-primary-soft p-3.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-ink">Lupa Password / PIN?</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotHelp(false)}
+                        className="text-[11px] font-bold text-accent"
+                      >
+                        Tutup
+                      </button>
+                    </div>
+                    <p className="text-[var(--ink-body)] leading-relaxed">
+                      Demi keamanan progres belajarmu, reset password atau PIN dibantu langsung oleh{' '}
+                      <strong className="text-ink">Admin (pembuat aplikasi)</strong>. Silakan hubungi Admin sambil menyebutkan{' '}
+                      <strong className="text-ink">nama akun</strong> kamu.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="pt-3 border-t border-line flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotHelp(true)}
+                      className="inline-flex items-center gap-1.5 text-[11.5px] text-muted hover:text-ink text-center"
+                    >
+                      <Info className="w-3.5 h-3.5 text-accent shrink-0" />
+                      <span>
+                        Reset {isPresetLogin ? 'password' : 'PIN'}:{' '}
+                        <strong className="text-ink">hubungi Admin (pembuat aplikasi)</strong>
+                      </span>
+                    </button>
+                  </div>
+                ))}
             </div>
           )}
         </section>
