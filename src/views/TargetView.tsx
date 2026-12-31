@@ -609,7 +609,7 @@ export function TargetView({
     if (task.action.kind === 'kotoba') {
       return {
         Icon: BookOpen,
-        bgClass: isDark ? 'bg-sky-500/15 text-sky-300' : 'bg-sky-50 text-sky-600',
+        iconTextClass: isDark ? 'text-sky-400' : 'text-sky-600',
       };
     }
     if (
@@ -619,18 +619,18 @@ export function TargetView({
     ) {
       return {
         Icon: Layers,
-        bgClass: isDark ? 'bg-violet-500/15 text-violet-300' : 'bg-violet-50 text-violet-600',
+        iconTextClass: isDark ? 'text-violet-400' : 'text-violet-600',
       };
     }
     if (task.action.kind === 'bunpou-chapter') {
       return {
         Icon: Languages,
-        bgClass: isDark ? 'bg-teal-500/15 text-teal-300' : 'bg-teal-50 text-teal-600',
+        iconTextClass: isDark ? 'text-teal-400' : 'text-teal-600',
       };
     }
     return {
       Icon: Trophy,
-      bgClass: isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-50 text-amber-600',
+      iconTextClass: isDark ? 'text-amber-400' : 'text-amber-600',
     };
   }
 
@@ -969,7 +969,7 @@ export function TargetView({
           <div className="space-y-2.5">
             {selectedDay.tasks.map((task) => {
               const checked = Boolean(scheduleDone[task.key]);
-              const { Icon, bgClass } = getTaskVisual(task);
+              const { Icon, iconTextClass } = getTaskVisual(task);
               const hasBunpouPanel = Boolean(task.bunpouItems && task.bunpouItems.length > 0);
               const isBunpouExpanded = Boolean(expandedBunpouKeys[task.key]);
               const bunpouItems = task.bunpouItems || [];
@@ -1002,7 +1002,7 @@ export function TargetView({
                 <article key={task.key} className="ocean-card overflow-hidden">
                   <div className="p-3.5 space-y-3">
                     <div className="flex items-start gap-3">
-                      {/* Category Icon Badge (also acts as clean completion check button) */}
+                      {/* Clear Circular Checkbox */}
                       <button
                         type="button"
                         onClick={() =>
@@ -1013,15 +1013,15 @@ export function TargetView({
                         }
                         aria-label={`Tandai ${task.title}`}
                         aria-pressed={checked}
-                        className={`w-10 h-10 rounded-[14px] flex items-center justify-center shrink-0 transition active:scale-95 ${
-                          checked ? 'bg-emerald-600 text-white shadow-sm' : bgClass
+                        className={`mt-0.5 w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition active:scale-95 ${
+                          checked
+                            ? 'bg-emerald-600 border-[1.75px] border-emerald-600 text-white shadow-sm'
+                            : isDark
+                              ? 'bg-transparent border-[1.75px] border-slate-500'
+                              : 'bg-transparent border-[1.75px] border-slate-300'
                         }`}
                       >
-                        {checked ? (
-                          <Check className="w-5 h-5 stroke-[2.6]" />
-                        ) : (
-                          <Icon className="w-[18px] h-[18px]" strokeWidth={2.1} />
-                        )}
+                        {checked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                       </button>
 
                       {/* Title & Dynamic Subtitle */}
@@ -1032,12 +1032,20 @@ export function TargetView({
                           aria-expanded={isBunpouExpanded}
                           className="flex-1 min-w-0 text-left"
                         >
-                          <div
-                            className={`text-[13.5px] font-extrabold leading-snug ${
-                              checked ? 'line-through text-muted' : 'text-ink'
-                            }`}
-                          >
-                            {task.title}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Icon
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                checked ? 'text-muted' : iconTextClass
+                              }`}
+                              strokeWidth={2.2}
+                            />
+                            <div
+                              className={`text-[13.5px] font-extrabold leading-snug truncate ${
+                                checked ? 'line-through text-muted' : 'text-ink'
+                              }`}
+                            >
+                              {task.title}
+                            </div>
                           </div>
                           <p className="text-[11px] text-muted leading-snug mt-0.5 tabular-nums">
                             {bunpouItems.length} pola · {bunpouDoneCount}/{bunpouItems.length} selesai
@@ -1045,12 +1053,20 @@ export function TargetView({
                         </button>
                       ) : (
                         <div className="flex-1 min-w-0">
-                          <div
-                            className={`text-[13.5px] font-extrabold leading-snug ${
-                              checked ? 'line-through text-muted' : 'text-ink'
-                            }`}
-                          >
-                            {task.title}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Icon
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                checked ? 'text-muted' : iconTextClass
+                              }`}
+                              strokeWidth={2.2}
+                            />
+                            <div
+                              className={`text-[13.5px] font-extrabold leading-snug truncate ${
+                                checked ? 'line-through text-muted' : 'text-ink'
+                              }`}
+                            >
+                              {task.title}
+                            </div>
                           </div>
                           <p className="text-[11px] text-muted leading-snug mt-0.5 tabular-nums">
                             {kotobaDayNum !== null && task.wordRange
@@ -1206,8 +1222,10 @@ export function TargetView({
                                 }}
                                 className={`absolute top-2 right-2 w-[18px] h-[18px] rounded-full flex items-center justify-center transition ${
                                   slotDone
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-surface border border-line text-muted'
+                                    ? 'bg-emerald-600 border-[1.5px] border-emerald-600 text-white'
+                                    : isDark
+                                      ? 'bg-surface border-[1.5px] border-slate-500'
+                                      : 'bg-surface border-[1.5px] border-slate-300'
                                 }`}
                               >
                                 {slotDone && <Check className="w-2.5 h-2.5 stroke-[3]" />}
@@ -1287,13 +1305,15 @@ export function TargetView({
                                 onClick={() =>
                                   onToggleKotobaSession(task.key, subId, bunpouSubIds)
                                 }
-                                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition ${
+                                className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition active:scale-95 ${
                                   itemDone
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-surface border border-line text-muted'
+                                    ? 'bg-emerald-600 border-[1.75px] border-emerald-600 text-white'
+                                    : isDark
+                                      ? 'bg-surface border-[1.75px] border-slate-500'
+                                      : 'bg-surface border-[1.75px] border-slate-300'
                                 }`}
                               >
-                                <Check className="w-3.5 h-3.5 stroke-[2.6]" />
+                                {itemDone && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                               </button>
                               <ChevronRight className="w-4 h-4 text-muted shrink-0 pointer-events-none" />
                             </div>
