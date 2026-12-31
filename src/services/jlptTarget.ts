@@ -144,3 +144,69 @@ export function calcEstimatedFinishDate(remainingWords: number, dailyPace: numbe
   end.setDate(end.getDate() + daysNeeded);
   return formatShortDateId(formatLocalIso(end));
 }
+
+export function getCalendarWeekDates(referenceDateStr: string, weekOffset = 0): string[] {
+  const base = parseLocalDate(referenceDateStr);
+  const dowMon0 = (base.getDay() + 6) % 7; // 0=Sen .. 6=Min
+  const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dowMon0 + weekOffset * 7);
+  const result: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    result.push(formatLocalIso(d));
+  }
+  return result;
+}
+
+export function getCalendarMonthGrid(
+  year: number,
+  month0Based: number
+): Array<{ iso: string | null; dayNum: number | null }> {
+  const firstDay = new Date(year, month0Based, 1);
+  const leadingNulls = (firstDay.getDay() + 6) % 7; // Monday-first
+  const daysInMonth = new Date(year, month0Based + 1, 0).getDate();
+  const cells: Array<{ iso: string | null; dayNum: number | null }> = [];
+  for (let i = 0; i < leadingNulls; i++) {
+    cells.push({ iso: null, dayNum: null });
+  }
+  for (let day = 1; day <= daysInMonth; day++) {
+    cells.push({
+      iso: formatLocalIso(new Date(year, month0Based, day)),
+      dayNum: day,
+    });
+  }
+  while (cells.length % 7 !== 0) {
+    cells.push({ iso: null, dayNum: null });
+  }
+  return cells;
+}
+
+export function shiftYearMonth(
+  year: number,
+  month0Based: number,
+  deltaMonths: number
+): { year: number; month: number } {
+  const d = new Date(year, month0Based + deltaMonths, 1);
+  return { year: d.getFullYear(), month: d.getMonth() };
+}
+
+export function formatMonthYearId(year: number, month0Based: number): string {
+  const m = ((month0Based % 12) + 12) % 12;
+  return `${MONTHS_ID[m]} ${year}`;
+}
+
+export function formatWeekRangeId(startIso: string, endIso: string): string {
+  const s = parseLocalDate(startIso);
+  const e = parseLocalDate(endIso);
+  if (s.getFullYear() !== e.getFullYear()) {
+    return `${s.getDate()} ${MONTHS_SHORT_ID[s.getMonth()]} – ${e.getDate()} ${MONTHS_SHORT_ID[e.getMonth()]} ${e.getFullYear()}`;
+  }
+  if (s.getMonth() === e.getMonth()) {
+    return `${s.getDate()}–${e.getDate()} ${MONTHS_SHORT_ID[e.getMonth()]}`;
+  }
+  return `${s.getDate()} ${MONTHS_SHORT_ID[s.getMonth()]} – ${e.getDate()} ${MONTHS_SHORT_ID[e.getMonth()]}`;
+}
+
+export function getDayOfMonth(dateStr: string): number {
+  return parseLocalDate(dateStr).getDate();
+}
+

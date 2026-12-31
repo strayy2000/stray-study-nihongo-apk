@@ -87,6 +87,13 @@ const THEME_BG: Record<AppSettings['theme'], string> = {
   purple: '#F6F4FB',
 };
 
+export interface BunpouTargetScope {
+  chapterNum: number;
+  grammarIds: number[];
+  label: string;
+  taskKey?: string;
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('beranda');
   const [mode, setMode] = useState<StudyMode>('kotoba');
@@ -96,6 +103,7 @@ export function App() {
   const [kotobaSessionFilter, setKotobaSessionFilter] = useState<KotobaSessionFilter | null>(null);
   const [bunpouChapter, setBunpouChapter] = useState<number | null>(null);
   const [bunpouGrammarId, setBunpouGrammarId] = useState<number | null>(null);
+  const [bunpouTargetScope, setBunpouTargetScope] = useState<BunpouTargetScope | null>(null);
   const [simSubTab, setSimSubTab] = useState<'ujian' | 'sulit' | 'riwayat'>('ujian');
   const [simSelectedDay, setSimSelectedDay] = useState<number>(1);
   const [targetSubTab, setTargetSubTab] = useState<'jadwal' | 'stat' | 'atur'>('jadwal');
@@ -758,6 +766,23 @@ export function App() {
     [updateUserData, userData.settings, applyReminder, showToast]
   );
 
+  const handleQuickChangeTargetLevel = useCallback(
+    async (lv: JlptLevel) => {
+      if (lv === userData.targetJlpt.level) return;
+      const nextCfg: TargetJlptConfig = {
+        ...userData.targetJlpt,
+        level: lv,
+        customPace: null,
+      };
+      updateUserData((prev) => ({ ...prev, targetJlpt: nextCfg }));
+      showToast(`Target diubah ke JLPT ${lv.toUpperCase()}`);
+      if (userData.settings.reminderEnabled) {
+        await applyReminder(userData.settings, nextCfg);
+      }
+    },
+    [userData.targetJlpt, userData.settings, updateUserData, applyReminder, showToast]
+  );
+
   const handleToggleScheduleTask = useCallback(
     (taskKey: string, childSlotIds?: string[]) => {
       updateUserData((prev) => {
@@ -768,17 +793,22 @@ export function App() {
         } else {
           delete nextMap[taskKey];
         }
-        // Keep dynamic Kotoba session sub-checkboxes in sync when parent task is toggled
-        if (/_kt_[ab][12]$/.test(taskKey)) {
-          if (willCheck && childSlotIds && childSlotIds.length > 0) {
+        // Keep dynamic Kotoba session / Bunpou item sub-checkboxes in sync when parent task is toggled
+        if (childSlotIds && childSlotIds.length > 0) {
+          if (willCheck) {
             for (const slotId of childSlotIds) {
               nextMap[`${taskKey}_${slotId}`] = true;
             }
-          } else if (!willCheck) {
+          } else {
             const prefix = `${taskKey}_`;
             for (const k of Object.keys(nextMap)) {
               if (k.startsWith(prefix)) delete nextMap[k];
             }
+          }
+        } else if (!willCheck && /_kt_[ab][12]$/.test(taskKey)) {
+          const prefix = `${taskKey}_`;
+          for (const k of Object.keys(nextMap)) {
+            if (k.startsWith(prefix)) delete nextMap[k];
           }
         }
         return { ...prev, scheduleDone: nextMap };
@@ -815,6 +845,7 @@ export function App() {
         await loadKotobaDataset(targetDatasetKey);
         setSelectedDay(action.day);
         setKotobaSessionFilter(action.range ? { day: action.day, ...action.range } : null);
+        setBunpouTargetScope(null);
         setMode('kotoba');
         setActiveTab('kotoba');
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -854,14 +885,27 @@ export function App() {
         setMode('bunpou');
         setBunpouChapter(action.chapterNum);
         setBunpouGrammarId(action.grammarId ?? null);
+        if (action.scopedGrammarIds && action.scopedGrammarIds.length > 0) {
+          setBunpouTargetScope({
+            chapterNum: action.chapterNum,
+            grammarIds: action.scopedGrammarIds,
+            label: action.scopeLabel || `Bab ${action.chapterNum}`,
+            taskKey: action.taskKey,
+          });
+        } else {
+          setBunpouTargetScope(null);
+        }
         setActiveTab('bunpou');
+        window.scrollTo({ top: 0, behavior: 'auto' });
       } else if (action.kind === 'simulasi') {
         await loadKotobaDataset(targetDatasetKey);
         if (action.day !== undefined) {
           setSimSelectedDay(action.day);
         }
+        setBunpouTargetScope(null);
         setSimSubTab(action.subTab || 'ujian');
         setActiveTab('simulasi');
+        window.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
     [targetLevel, targetDatasetKey, loadKotobaDataset, loadBunpouDataset]
@@ -1093,7 +1137,7 @@ export function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 pb-[92px]">
+      <main className="flex-1 pb-[calc(104px+env(safe-area-inset-bottom))]">
         {activeTab === 'beranda' && (
           <HomeView
             mode={mode}
@@ -1117,6 +1161,7 @@ export function App() {
               setKotobaSessionFilter(null);
               setBunpouChapter(null);
               setBunpouGrammarId(null);
+              setBunpouTargetScope(null);
             }}
             onChangeN4Mode={(m) => {
               setN4Mode(m);
@@ -1141,6 +1186,7 @@ export function App() {
               setMode('bunpou');
               setBunpouChapter(chNum);
               setBunpouGrammarId(null);
+              setBunpouTargetScope(null);
               setActiveTab('bunpou');
             }}
             onOpenDifficult={() => {
@@ -1229,13 +1275,54 @@ export function App() {
             selectedChapter={bunpouChapter}
             selectedGrammarId={bunpouGrammarId}
             ttsRate={userData.settings.ttsRate}
+            targetScope={bunpouTargetScope}
+            scheduleDone={userData.scheduleDone || {}}
             onChangeLevel={(lv) => {
               setLevel(lv);
               setBunpouChapter(null);
               setBunpouGrammarId(null);
+              setBunpouTargetScope(null);
             }}
-            onSelectChapter={(ch) => setBunpouChapter(ch)}
+            onSelectChapter={(ch) => {
+              if (ch !== bunpouTargetScope?.chapterNum) {
+                setBunpouTargetScope(null);
+              }
+              setBunpouChapter(ch);
+            }}
             onSelectGrammar={(gid) => setBunpouGrammarId(gid)}
+            onToggleTargetGrammarDone={(grammarId) => {
+              if (!bunpouTargetScope?.taskKey) return;
+              const allSubIds = bunpouTargetScope.grammarIds.map((id) => `g${id}`);
+              handleToggleKotobaSession(
+                bunpouTargetScope.taskKey,
+                `g${grammarId}`,
+                allSubIds
+              );
+            }}
+            onCompleteTargetGrammarAndReturn={(grammarId) => {
+              if (bunpouTargetScope?.taskKey) {
+                const taskKey = bunpouTargetScope.taskKey;
+                const allSubIds = bunpouTargetScope.grammarIds.map((id) => `g${id}`);
+                const childKey = `${taskKey}_g${grammarId}`;
+                updateUserData((prev) => {
+                  const nextMap = { ...(prev.scheduleDone || {}) };
+                  nextMap[childKey] = true;
+                  const allDone =
+                    allSubIds.length > 0 &&
+                    allSubIds.every((id) => Boolean(nextMap[`${taskKey}_${id}`]));
+                  if (allDone) nextMap[taskKey] = true;
+                  return { ...prev, scheduleDone: nextMap };
+                });
+              }
+              setTargetSubTab('jadwal');
+              setTargetSubTabReqKey((k) => k + 1);
+              setActiveTab('target');
+            }}
+            onBackToTarget={() => {
+              setTargetSubTab('jadwal');
+              setTargetSubTabReqKey((k) => k + 1);
+              setActiveTab('target');
+            }}
             onSaveQuizHistory={saveQuizHistory}
           />
         )}
@@ -1279,6 +1366,7 @@ export function App() {
             initialSubTab={targetSubTab}
             subTabRequestKey={targetSubTabReqKey}
             onSave={handleSaveTarget}
+            onQuickChangeLevel={handleQuickChangeTargetLevel}
             onUpdateSettings={handleUpdateSettings}
             onToggleScheduleTask={handleToggleScheduleTask}
             onToggleKotobaSession={handleToggleKotobaSession}
@@ -1314,7 +1402,7 @@ export function App() {
               setActiveTab('target');
             }}
             aria-label="Timer belajar sedang berjalan"
-            className="fixed bottom-[84px] right-3 z-30 px-3 py-1.5 rounded-full bg-navy text-navy-text shadow-lg border border-line flex items-center gap-1.5 text-xs font-extrabold tabular-nums active:scale-95 transition"
+            className="fixed bottom-[calc(88px+env(safe-area-inset-bottom))] right-3 z-30 px-3 py-1.5 rounded-full bg-navy text-navy-text shadow-lg border border-line flex items-center gap-1.5 text-xs font-extrabold tabular-nums active:scale-95 transition"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span>

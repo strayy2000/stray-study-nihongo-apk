@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Flame,
+  Languages,
+  Layers,
   Minus,
   Pause,
   Play,
@@ -10,6 +17,7 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Trophy,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -27,10 +35,18 @@ import {
   calcEstimatedFinishDate,
   formatFullDateId,
   formatLocalIso,
+  formatMonthYearId,
+  formatWeekRangeId,
+  formatWeekdayDateShortId,
   formatWeekdayShortId,
+  getCalendarMonthGrid,
+  getCalendarWeekDates,
+  getDayOfMonth,
   getNextMondayIso,
   getTodayIso,
   getUpcomingJlptSessions,
+  parseLocalDate,
+  shiftYearMonth,
 } from '../services/jlptTarget';
 import {
   EXTRA_SESSION_CANDIDATES,
@@ -45,6 +61,7 @@ import {
   splitRangeIntoSessions,
   type ScheduleAction,
   type ScheduleDayType,
+  type ScheduleTask,
 } from '../services/studySchedule';
 
 export type TimerTagId = string;
@@ -82,6 +99,7 @@ interface TargetViewProps {
   initialSubTab?: 'jadwal' | 'stat' | 'atur';
   subTabRequestKey?: number;
   onSave: (cfg: TargetJlptConfig) => void;
+  onQuickChangeLevel: (lv: JlptLevel) => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onToggleScheduleTask: (taskKey: string, childSlotIds?: string[]) => void;
   onToggleKotobaSession: (
@@ -118,6 +136,7 @@ export function TargetView({
   initialSubTab = 'jadwal',
   subTabRequestKey = 0,
   onSave,
+  onQuickChangeLevel,
   onUpdateSettings,
   onToggleScheduleTask,
   onToggleKotobaSession,
@@ -126,6 +145,7 @@ export function TargetView({
   const isDark = settings.theme === 'dark';
   const sessions = useMemo(() => getUpcomingJlptSessions(), []);
   const todayIso = useMemo(() => getTodayIso(), []);
+  const todayParsed = useMemo(() => parseLocalDate(todayIso), [todayIso]);
   const nextMondayIso = useMemo(() => getNextMondayIso(), []);
   const effectiveSavedStartDate = currentConfig.startDate || todayIso;
 
@@ -150,7 +170,14 @@ export function TargetView({
     }
   }, [subTabRequestKey, initialSubTab]);
 
+  const [statRange, setStatRange] = useState<'mingguan' | 'bulanan'>('mingguan');
   const [chartMetric, setChartMetric] = useState<'kotoba' | 'menit'>('kotoba');
+  const [statWeekOffset, setStatWeekOffset] = useState(0);
+  const [statMonthOffset, setStatMonthOffset] = useState(0);
+  const [selectedStatDate, setSelectedStatDate] = useState(todayIso);
+  const [expandedBunpouKeys, setExpandedBunpouKeys] = useState<Record<string, boolean>>({});
+  const [weekSummaryOpen, setWeekSummaryOpen] = useState(false);
+
   const [weekNum, setWeekNum] = useState(1);
   const [selectedDayIdx, setSelectedDayIdx] = useState(0);
 
@@ -303,15 +330,20 @@ export function TargetView({
     return Math.round(sum / levelSimAttempts.length);
   }, [levelSimAttempts]);
 
-  // Quiz dates set for streak computation
-  const quizDateSet = useMemo(() => {
+  // Quiz dates set & count per date for streak & calendar details
+  const { quizDateSet, quizCountByDate } = useMemo(() => {
     const s = new Set<string>();
+    const counts: Record<string, number> = {};
     for (const h of quizHistory) {
       if (!h.date) continue;
       const d = new Date(h.date);
-      if (!Number.isNaN(d.getTime())) s.add(formatLocalIso(d));
+      if (!Number.isNaN(d.getTime())) {
+        const iso = formatLocalIso(d);
+        s.add(iso);
+        counts[iso] = (counts[iso] || 0) + 1;
+      }
     }
-    return s;
+    return { quizDateSet: s, quizCountByDate: counts };
   }, [quizHistory]);
 
   const streakDays = useMemo(() => {
@@ -359,6 +391,73 @@ export function TargetView({
     return rows;
   }, [todayIso, dailyLearned, studySecondsByDate]);
 
+  // Calendar-aligned weekly stats (always Mon–Sun)
+  const calWeekDays = useMemo(() => {
+    const isos = getCalendarWeekDates(todayIso, statWeekOffset);
+    return isos.map((iso) => {
+      const sec = studySecondsByDate[iso] || 0;
+      return {
+        iso,
+        weekday: formatWeekdayShortId(iso),
+        dayNum: getDayOfMonth(iso),
+        words: dailyLearned[iso] || 0,
+        seconds: sec,
+        minutes: Math.round(sec / 60),
+        quizzes: quizCountByDate[iso] || 0,
+        isToday: iso === todayIso,
+        isFuture: iso > todayIso,
+      };
+    });
+  }, [todayIso, statWeekOffset, dailyLearned, studySecondsByDate, quizCountByDate]);
+
+  const calWeekRangeLabel = useMemo(() => {
+    if (calWeekDays.length < 7) return '';
+    return formatWeekRangeId(calWeekDays[0].iso, calWeekDays[6].iso);
+  }, [calWeekDays]);
+
+  // Calendar-aligned monthly stats (real calendar month grid, Mon–Sun)
+  const calMonthData = useMemo(() => {
+    const { year, month } = shiftYearMonth(
+      todayParsed.getFullYear(),
+      todayParsed.getMonth(),
+      statMonthOffset
+    );
+    const cells = getCalendarMonthGrid(year, month).map((c) => {
+      if (!c.iso || c.dayNum === null) {
+        return {
+          iso: null as string | null,
+          dayNum: null as number | null,
+          words: 0,
+          seconds: 0,
+          minutes: 0,
+          quizzes: 0,
+          isToday: false,
+          isFuture: false,
+        };
+      }
+      const sec = studySecondsByDate[c.iso] || 0;
+      return {
+        iso: c.iso,
+        dayNum: c.dayNum,
+        words: dailyLearned[c.iso] || 0,
+        seconds: sec,
+        minutes: Math.round(sec / 60),
+        quizzes: quizCountByDate[c.iso] || 0,
+        isToday: c.iso === todayIso,
+        isFuture: c.iso > todayIso,
+      };
+    });
+    const realDays = cells.filter((c) => c.iso !== null);
+    return {
+      year,
+      month,
+      label: formatMonthYearId(year, month),
+      cells,
+      realDays,
+      daysInMonth: realDays.length,
+    };
+  }, [todayParsed, statMonthOffset, todayIso, dailyLearned, studySecondsByDate, quizCountByDate]);
+
   const todaySeconds = studySecondsByDate[todayIso] || 0;
   const todayMinLabel =
     todaySeconds === 0
@@ -366,7 +465,6 @@ export function TargetView({
       : todaySeconds < 60
         ? '<1 mnt'
         : `${Math.round(todaySeconds / 60)} mnt`;
-  const week7Words = last7Days.reduce((acc, r) => acc + r.words, 0);
   const week7Min = Math.round(last7Days.reduce((acc, r) => acc + r.seconds, 0) / 60);
 
   const bufferWeeks = Math.max(0, plan.totalExamWeeks - plan.totalMaterialWeeks);
@@ -507,10 +605,51 @@ export function TargetView({
     return 'bg-subtle text-muted';
   }
 
-  const maxChartVal = Math.max(
-    1,
-    ...last7Days.map((d) => (chartMetric === 'kotoba' ? d.words : d.minutes))
-  );
+  function getTaskVisual(task: ScheduleTask) {
+    if (task.action.kind === 'kotoba') {
+      return {
+        Icon: BookOpen,
+        bgClass: isDark ? 'bg-sky-500/15 text-sky-300' : 'bg-sky-50 text-sky-600',
+      };
+    }
+    if (
+      task.action.kind === 'flashcard-part' ||
+      task.action.kind === 'flashcard-day' ||
+      task.action.kind === 'flashcard-picker'
+    ) {
+      return {
+        Icon: Layers,
+        bgClass: isDark ? 'bg-violet-500/15 text-violet-300' : 'bg-violet-50 text-violet-600',
+      };
+    }
+    if (task.action.kind === 'bunpou-chapter') {
+      return {
+        Icon: Languages,
+        bgClass: isDark ? 'bg-teal-500/15 text-teal-300' : 'bg-teal-50 text-teal-600',
+      };
+    }
+    return {
+      Icon: Trophy,
+      bgClass: isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-50 text-amber-600',
+    };
+  }
+
+  function getRangeLearnedCount(day: number, start: number, end: number): number {
+    const arr = targetLearnedMap[String(day)];
+    if (!arr || arr.length === 0) return 0;
+    let count = 0;
+    for (const no of arr) {
+      if (no >= start && no <= end) count += 1;
+    }
+    return count;
+  }
+
+  function toggleBunpouExpand(taskKey: string) {
+    setExpandedBunpouKeys((prev) => ({
+      ...prev,
+      [taskKey]: !prev[taskKey],
+    }));
+  }
 
   const activeModeCount = enabledSessions.length;
   const kotobaHeroPct = Math.min(
@@ -529,6 +668,11 @@ export function TargetView({
       ? Math.min(100, Math.round((levelSimCount / plan.totalSimPackages) * 100))
       : 0;
 
+  const selectedDayProgressPct =
+    selectedDay.tasks.length > 0
+      ? Math.round((selectedDayDoneCount / selectedDay.tasks.length) * 100)
+      : 0;
+
   const timerRingR = 76;
   const timerRingC = 2 * Math.PI * timerRingR;
   const timerRingPct =
@@ -539,20 +683,53 @@ export function TargetView({
 
   return (
     <div className="px-[14px] pt-3 pb-6 space-y-3.5">
-      {/* 1. Focal High-Contrast Hero Card (3-Pillar Mini Progress Bars) */}
-      <section className="rounded-[22px] p-4 border bg-[var(--hero-bg)] border-[var(--hero-border)] text-[var(--hero-ink)] shadow-sm space-y-3.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--hero-accent)]">
-              Target JLPT {currentConfig.level.toUpperCase()}
-            </div>
-            <div className="text-[15px] font-extrabold mt-0.5 leading-tight">
-              {formatFullDateId(currentConfig.targetDate)}
+      {/* 1. Focal High-Contrast Hero Card (Quick N4/N3/N2 Switcher + 3-Pillar Mini Bars) */}
+      <section className="rounded-[22px] p-4 border bg-[var(--hero-bg)] border-[var(--hero-border)] text-[var(--hero-ink)] shadow-sm space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--hero-accent)] whitespace-nowrap">
+              Target
+            </span>
+            <div
+              className="p-0.5 rounded-full bg-[var(--hero-chip-bg)] flex items-center gap-0.5"
+              role="group"
+              aria-label="Pilih level target cepat"
+            >
+              {(['n4', 'n3', 'n2'] as JlptLevel[]).map((lv) => {
+                const active = currentConfig.level === lv;
+                return (
+                  <button
+                    key={lv}
+                    type="button"
+                    onClick={() => onQuickChangeLevel(lv)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold transition ${
+                      active
+                        ? 'bg-[var(--hero-cta-bg)] text-[var(--hero-cta-ink)] shadow-sm'
+                        : 'text-[var(--hero-ink)] opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    {lv.toUpperCase()}
+                  </button>
+                );
+              })}
             </div>
           </div>
-          <span className="px-3 py-1 rounded-full bg-[var(--hero-chip-bg)] text-xs font-extrabold tabular-nums shrink-0">
+          <span className="px-2.5 py-1 rounded-full bg-[var(--hero-chip-bg)] text-[11px] font-extrabold tabular-nums shrink-0">
             H-{savedDaysLeft}
           </span>
+        </div>
+
+        <div>
+          <div className="text-[16px] font-extrabold leading-tight">
+            {formatFullDateId(currentConfig.targetDate)}
+          </div>
+          <p className="text-[11px] text-[var(--hero-muted)] leading-snug mt-0.5">
+            Target selesai Minggu ke-{plan.totalMaterialWeeks}
+            {bufferWeeks > 0
+              ? ` · sisa ~${bufferWeeks} mgg review`
+              : ' · sesuaikan tanggal untuk waktu review'}
+          </p>
         </div>
 
         {/* 3-Pillar Compact Tiles */}
@@ -605,13 +782,6 @@ export function TargetView({
             </div>
           </div>
         </div>
-
-        <p className="text-[11px] text-[var(--hero-muted)] leading-snug">
-          Selesai materi Minggu ke-{plan.totalMaterialWeeks}
-          {bufferWeeks > 0
-            ? ` · sisa ~${bufferWeeks} minggu review`
-            : ' · sesuaikan tanggal ujian untuk waktu review'}
-        </p>
       </section>
 
       {/* 2. Segmented Pill Sub-Tab Bar */}
@@ -641,11 +811,11 @@ export function TargetView({
         })}
       </div>
 
-      {/* 3A. JADWAL */}
+      {/* 3A. JADWAL (Modern Agenda + Expandable 3-Bunpou Accordion) */}
       {subTab === 'jadwal' && (
         <div className="space-y-3.5">
-          {/* Week Header Bar */}
-          <div className="flex items-center justify-between gap-2 py-0.5">
+          {/* Sleek Week Bar Card */}
+          <div className="ocean-card px-2.5 py-2.5 flex items-center justify-between gap-2">
             <button
               type="button"
               disabled={weekNum <= 1}
@@ -654,20 +824,20 @@ export function TargetView({
                 setSelectedDayIdx(0);
               }}
               aria-label="Minggu sebelumnya"
-              className={`w-9 h-9 rounded-full border border-line flex items-center justify-center shrink-0 transition ${
+              className={`w-8 h-8 rounded-full border border-line flex items-center justify-center shrink-0 transition ${
                 weekNum <= 1
-                  ? 'bg-subtle text-slate-400 opacity-60'
-                  : 'bg-surface text-ink active:bg-subtle shadow-sm'
+                  ? 'bg-subtle text-muted opacity-50'
+                  : 'bg-surface text-ink active:bg-subtle'
               }`}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
 
-            <div className="min-w-0 text-center">
-              <div className="text-xs font-extrabold text-ink tabular-nums">
+            <div className="min-w-0 text-center flex-1">
+              <div className="text-[12.5px] font-extrabold text-ink tabular-nums leading-tight">
                 Minggu {plan.weekNum}/{plan.totalExamWeeks} · {plan.weekDateRange}
               </div>
-              <div className="text-[11px] text-muted truncate mt-0.5">
+              <div className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full bg-subtle text-[10px] font-semibold text-muted max-w-full truncate">
                 {plan.weekHeadline}
               </div>
             </div>
@@ -680,17 +850,17 @@ export function TargetView({
                 setSelectedDayIdx(0);
               }}
               aria-label="Minggu berikutnya"
-              className={`w-9 h-9 rounded-full border border-line flex items-center justify-center shrink-0 transition ${
+              className={`w-8 h-8 rounded-full border border-line flex items-center justify-center shrink-0 transition ${
                 weekNum >= plan.totalExamWeeks
-                  ? 'bg-subtle text-slate-400 opacity-60'
-                  : 'bg-surface text-ink active:bg-subtle shadow-sm'
+                  ? 'bg-subtle text-muted opacity-50'
+                  : 'bg-surface text-ink active:bg-subtle'
               }`}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Horizontal Rounded 7-Day Selector Strip */}
+          {/* Calendar-Synced 7-Day Selector Strip */}
           <div className="grid grid-cols-7 gap-1.5">
             {plan.days.map((d) => {
               const active = d.dayIdx === selectedDay.dayIdx;
@@ -701,59 +871,68 @@ export function TargetView({
               const anyOptDone =
                 d.type === 'free' && d.tasks.some((t) => Boolean(scheduleDone[t.key]));
               const doneVisual = allDone || anyOptDone;
+              const dateNum = getDayOfMonth(d.dateIso);
 
               return (
                 <button
                   key={d.dayIdx}
                   type="button"
-                  aria-label={`${d.shortName} ${d.weekdayShort}`}
+                  aria-label={`${d.shortName} ${d.weekdayShort} ${dateNum}`}
                   onClick={() => setSelectedDayIdx(d.dayIdx)}
-                  className={`py-2.5 px-0.5 rounded-[16px] flex flex-col items-center justify-center gap-1 transition min-w-0 ${
+                  className={`py-2 px-0.5 rounded-[16px] flex flex-col items-center justify-center gap-0.5 transition min-w-0 ${
                     active
-                      ? 'bg-primary text-white shadow-sm border border-transparent'
+                      ? 'bg-navy text-navy-text shadow-sm border border-transparent'
                       : d.isToday
                         ? 'bg-surface text-ink border-2 border-primary'
                         : 'bg-surface text-ink border border-line'
                   }`}
                 >
-                  <span className="text-[11px] font-extrabold leading-none whitespace-nowrap">
-                    {d.shortName}
-                  </span>
                   <span
-                    className={`text-[9.5px] leading-none whitespace-nowrap ${
-                      active ? 'opacity-90' : d.isToday ? 'text-accent font-semibold' : 'text-muted'
+                    className={`text-[9.5px] font-semibold leading-none whitespace-nowrap ${
+                      active ? 'opacity-80' : 'text-muted'
                     }`}
                   >
                     {d.weekdayShort}
                   </span>
-                  {doneVisual ? (
-                    <Check
-                      className={`w-3 h-3 stroke-[3] ${
-                        active ? 'text-white' : 'text-emerald-600'
-                      }`}
-                    />
-                  ) : (
-                    <span
-                      className={`w-[5px] h-[5px] rounded-full ${getDotClass(d.type, active)}`}
-                    />
-                  )}
+                  <span className="text-[15px] font-extrabold leading-tight tabular-nums">
+                    {dateNum}
+                  </span>
+                  <div className="flex items-center gap-0.5 h-3">
+                    {doneVisual ? (
+                      <Check
+                        className={`w-3 h-3 stroke-[3] ${
+                          active ? 'text-emerald-300' : 'text-emerald-600'
+                        }`}
+                      />
+                    ) : (
+                      <>
+                        <span
+                          className={`text-[8.5px] font-bold leading-none ${
+                            active ? 'opacity-75' : 'text-muted'
+                          }`}
+                        >
+                          {d.shortName}
+                        </span>
+                        <span
+                          className={`w-[4px] h-[4px] rounded-full ${getDotClass(d.type, active)}`}
+                        />
+                      </>
+                    )}
+                  </div>
                 </button>
               );
             })}
           </div>
 
-          {/* Daily Mission Checklist Card */}
-          <section className="ocean-card overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-line flex items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <h2 className="text-sm font-extrabold text-ink leading-tight">
-                  {selectedDay.fullName}
+          {/* Daily Agenda Header + Progress Bar */}
+          <div className="px-0.5 space-y-2 pt-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <h2 className="text-[14px] font-extrabold text-ink leading-tight whitespace-nowrap">
+                  {selectedDay.fullName} · {selectedDay.dateLabel}
                 </h2>
-                <span className="text-xs text-muted whitespace-nowrap">
-                  {selectedDay.dateLabel}
-                </span>
                 <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${getHeaderTagClass(
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${getHeaderTagClass(
                     selectedDay.type,
                     selectedDay.isToday
                   )}`}
@@ -761,106 +940,207 @@ export function TargetView({
                   {selectedDay.isToday ? 'Hari Ini' : selectedDay.tag}
                 </span>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-subtle text-[11px] font-bold text-muted tabular-nums shrink-0">
+              <span className="text-[11px] font-bold text-muted tabular-nums shrink-0">
                 {selectedDay.type === 'free'
                   ? 'Opsional'
-                  : `${selectedDayDoneCount}/${selectedDay.tasks.length}`}
+                  : `${selectedDayDoneCount}/${selectedDay.tasks.length} selesai`}
               </span>
             </div>
 
-            {selectedDay.type === 'free' && (
-              <div className="px-4 py-2.5 border-b border-line bg-subtle text-[11px] text-muted leading-snug">
-                Hari bebas — boleh istirahat penuh atau pilih latihan ringan di bawah.
+            {selectedDay.type !== 'free' && (
+              <div className="h-1.5 rounded-full bg-subtle overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    selectedDayProgressPct >= 100 ? 'bg-emerald-500' : 'bg-primary'
+                  }`}
+                  style={{ width: `${selectedDayProgressPct}%` }}
+                />
               </div>
             )}
 
-            <div className="divide-y divide-line">
-              {selectedDay.tasks.map((task) => {
-                const checked = Boolean(scheduleDone[task.key]);
-                const sessionSplits = task.wordRange
-                  ? splitRangeIntoSessions(
-                      task.wordRange.start,
-                      task.wordRange.end,
-                      reminderSessions
-                    )
-                  : null;
-                const showSplitGrid = Boolean(sessionSplits && sessionSplits.length >= 2);
-                const allSlotIds = sessionSplits ? sessionSplits.map((s) => s.id) : undefined;
-                const singleSessionInfo =
-                  sessionSplits && sessionSplits.length === 1 ? sessionSplits[0] : null;
+            {selectedDay.type === 'free' && (
+              <div className="rounded-2xl bg-subtle border border-line px-3.5 py-2 text-[11px] text-muted leading-snug">
+                Hari bebas — boleh istirahat penuh atau pilih latihan ringan di bawah.
+              </div>
+            )}
+          </div>
 
-                return (
-                  <div key={task.key} className="px-4 py-3.5 space-y-2.5">
+          {/* Distinct Elevated Task Cards */}
+          <div className="space-y-2.5">
+            {selectedDay.tasks.map((task) => {
+              const checked = Boolean(scheduleDone[task.key]);
+              const { Icon, bgClass } = getTaskVisual(task);
+              const hasBunpouPanel = Boolean(task.bunpouItems && task.bunpouItems.length > 0);
+              const isBunpouExpanded = Boolean(expandedBunpouKeys[task.key]);
+              const bunpouItems = task.bunpouItems || [];
+              const bunpouSubIds = bunpouItems.map((b) => `g${b.grammarId}`);
+              const bunpouDoneCount = bunpouItems.filter((b) =>
+                Boolean(scheduleDone[`${task.key}_g${b.grammarId}`])
+              ).length;
+
+              const sessionSplits = task.wordRange
+                ? splitRangeIntoSessions(
+                    task.wordRange.start,
+                    task.wordRange.end,
+                    reminderSessions
+                  )
+                : null;
+              const showSplitGrid = Boolean(sessionSplits && sessionSplits.length >= 2);
+              const allSlotIds = sessionSplits ? sessionSplits.map((s) => s.id) : undefined;
+              const singleSessionInfo =
+                sessionSplits && sessionSplits.length === 1 ? sessionSplits[0] : null;
+              const kotobaDayNum = task.action.kind === 'kotoba' ? task.action.day : null;
+              const totalRangeLearned =
+                kotobaDayNum !== null && task.wordRange
+                  ? getRangeLearnedCount(kotobaDayNum, task.wordRange.start, task.wordRange.end)
+                  : 0;
+              const totalRangeWords = task.wordRange
+                ? task.wordRange.end - task.wordRange.start + 1
+                : 0;
+
+              return (
+                <article key={task.key} className="ocean-card overflow-hidden">
+                  <div className="p-3.5 space-y-3">
                     <div className="flex items-start gap-3">
+                      {/* Category Icon Badge (also acts as clean completion check button) */}
                       <button
                         type="button"
-                        onClick={() => onToggleScheduleTask(task.key, allSlotIds)}
+                        onClick={() =>
+                          onToggleScheduleTask(
+                            task.key,
+                            hasBunpouPanel ? bunpouSubIds : allSlotIds
+                          )
+                        }
                         aria-label={`Tandai ${task.title}`}
-                        className={`mt-0.5 w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition ${
-                          checked
-                            ? 'bg-emerald-600 text-white'
-                            : isDark
-                              ? 'bg-transparent border-[1.75px] border-slate-500'
-                              : 'bg-transparent border-[1.75px] border-slate-300'
+                        aria-pressed={checked}
+                        className={`w-10 h-10 rounded-[14px] flex items-center justify-center shrink-0 transition active:scale-95 ${
+                          checked ? 'bg-emerald-600 text-white shadow-sm' : bgClass
                         }`}
                       >
-                        {checked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        {checked ? (
+                          <Check className="w-5 h-5 stroke-[2.6]" />
+                        ) : (
+                          <Icon className="w-[18px] h-[18px]" strokeWidth={2.1} />
+                        )}
                       </button>
 
-                      <div className="flex-1 min-w-0">
-                        <div
-                          className={`text-[13px] font-bold leading-snug ${
-                            checked ? 'line-through text-muted' : 'text-ink'
+                      {/* Title & Dynamic Subtitle */}
+                      {hasBunpouPanel ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleBunpouExpand(task.key)}
+                          aria-expanded={isBunpouExpanded}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <div
+                            className={`text-[13.5px] font-extrabold leading-snug ${
+                              checked ? 'line-through text-muted' : 'text-ink'
+                            }`}
+                          >
+                            {task.title}
+                          </div>
+                          <p className="text-[11px] text-muted leading-snug mt-0.5 tabular-nums">
+                            {bunpouItems.length} pola · {bunpouDoneCount}/{bunpouItems.length} selesai
+                          </p>
+                        </button>
+                      ) : (
+                        <div className="flex-1 min-w-0">
+                          <div
+                            className={`text-[13.5px] font-extrabold leading-snug ${
+                              checked ? 'line-through text-muted' : 'text-ink'
+                            }`}
+                          >
+                            {task.title}
+                          </div>
+                          <p className="text-[11px] text-muted leading-snug mt-0.5 tabular-nums">
+                            {kotobaDayNum !== null && task.wordRange
+                              ? singleSessionInfo
+                                ? `${totalRangeLearned}/${totalRangeWords} hafal · jam ${singleSessionInfo.time}`
+                                : `${totalRangeLearned}/${totalRangeWords} hafal · ketuk sesi di bawah`
+                              : task.subtitle}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Right Control: Expand Pill for Bunpou, Action Pill for others */}
+                      {hasBunpouPanel ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleBunpouExpand(task.key)}
+                          aria-expanded={isBunpouExpanded}
+                          aria-label={
+                            isBunpouExpanded
+                              ? `Tutup daftar ${task.title}`
+                              : `Buka daftar ${task.title}`
+                          }
+                          className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition active:scale-95 ${
+                            isBunpouExpanded
+                              ? 'bg-navy text-navy-text'
+                              : checked
+                                ? 'bg-subtle text-muted'
+                                : 'bg-primary-soft text-accent'
                           }`}
                         >
-                          {task.title}
-                        </div>
-                        <p className="text-[11px] text-muted leading-snug mt-0.5">
-                          {singleSessionInfo
-                            ? `${singleSessionInfo.count} kata langsung · jam ${singleSessionInfo.time}`
-                            : task.subtitle}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (
-                            singleSessionInfo &&
-                            task.action.kind === 'kotoba' &&
-                            task.action.range
-                          ) {
-                            onExecuteScheduleAction({
-                              ...task.action,
-                              range: {
-                                ...task.action.range,
-                                time: singleSessionInfo.time,
-                              },
-                            });
-                          } else {
-                            onExecuteScheduleAction(task.action);
-                          }
-                        }}
-                        className={`px-3 py-1.5 rounded-full text-[11px] font-bold shrink-0 transition active:scale-95 ${
-                          checked
-                            ? 'bg-subtle text-muted'
-                            : 'bg-primary-soft text-accent'
-                        }`}
-                      >
-                        {task.actionLabel}
-                      </button>
+                          <span>{bunpouItems.length} pola</span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                              isBunpouExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (
+                              singleSessionInfo &&
+                              task.action.kind === 'kotoba' &&
+                              task.action.range
+                            ) {
+                              onExecuteScheduleAction({
+                                ...task.action,
+                                range: {
+                                  ...task.action.range,
+                                  time: singleSessionInfo.time,
+                                },
+                              });
+                            } else {
+                              onExecuteScheduleAction(task.action);
+                            }
+                          }}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition active:scale-95 ${
+                            checked
+                              ? 'bg-subtle text-muted'
+                              : task.action.kind === 'flashcard-part' ||
+                                  task.action.kind === 'simulasi'
+                                ? 'bg-navy text-navy-text'
+                                : 'bg-primary-soft text-accent'
+                          }`}
+                        >
+                          <span>{task.actionLabel}</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
 
-                    {/* Rounded Split Session Chips (tap card = open exact slice, tap corner = mark done) */}
+                    {/* Kotoba Split Session Mini-Cards with Live Learned Bars */}
                     {showSplitGrid && sessionSplits && allSlotIds && (
                       <div
-                        className={`grid gap-1.5 ${
+                        className={`grid gap-2 ${
                           sessionSplits.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
                         }`}
                       >
                         {sessionSplits.map((slot) => {
                           const slotKey = `${task.key}_${slot.id}`;
                           const slotDone = Boolean(scheduleDone[slotKey]);
+                          const learnedInSlot =
+                            kotobaDayNum !== null
+                              ? getRangeLearnedCount(kotobaDayNum, slot.start, slot.end)
+                              : 0;
+                          const slotPct =
+                            slot.count > 0
+                              ? Math.min(100, Math.round((learnedInSlot / slot.count) * 100))
+                              : 0;
                           return (
                             <div
                               key={slot.id}
@@ -878,7 +1158,7 @@ export function TargetView({
                                 onClick={() =>
                                   onExecuteScheduleAction({
                                     kind: 'kotoba',
-                                    day: task.action.kind === 'kotoba' ? task.action.day : 1,
+                                    day: kotobaDayNum ?? 1,
                                     range: {
                                       start: slot.start,
                                       end: slot.end,
@@ -890,20 +1170,32 @@ export function TargetView({
                                     },
                                   })
                                 }
-                                className="w-full px-2.5 py-2 pr-7 text-left active:opacity-80 transition"
+                                className="w-full px-2.5 pt-2.5 pb-2 text-left active:opacity-80 transition space-y-1.5"
                               >
-                                <div className="flex items-baseline gap-1 leading-none">
-                                  <span className="text-[11px] font-bold truncate">
-                                    {slot.label}
-                                  </span>
-                                  <span className="text-[10px] font-semibold tabular-nums opacity-75 shrink-0">
-                                    {slot.count}
+                                <div className="pr-5 text-[11px] font-bold leading-none truncate">
+                                  {slot.label}
+                                </div>
+                                <div className="text-[13px] font-extrabold tabular-nums leading-none">
+                                  {learnedInSlot}
+                                  <span className="text-[10px] font-semibold opacity-70">
+                                    /{slot.count}
                                   </span>
                                 </div>
-                                <div className="text-[9.5px] tabular-nums opacity-75 mt-1.5 leading-none whitespace-nowrap">
+                                <div className="h-1 rounded-full bg-surface overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-300 ${
+                                      slotDone || slotPct >= 100
+                                        ? 'bg-emerald-500'
+                                        : 'bg-primary'
+                                    }`}
+                                    style={{ width: `${slotDone ? 100 : slotPct}%` }}
+                                  />
+                                </div>
+                                <div className="text-[9px] tabular-nums opacity-75 leading-none whitespace-nowrap">
                                   {slot.start}–{slot.end} · {slot.time}
                                 </div>
                               </button>
+
                               <button
                                 type="button"
                                 aria-label={`Tandai sesi ${slot.label} ${slot.start}–${slot.end}`}
@@ -912,7 +1204,7 @@ export function TargetView({
                                   e.stopPropagation();
                                   onToggleKotobaSession(task.key, slot.id, allSlotIds);
                                 }}
-                                className={`absolute top-1.5 right-1.5 w-[18px] h-[18px] rounded-full flex items-center justify-center transition ${
+                                className={`absolute top-2 right-2 w-[18px] h-[18px] rounded-full flex items-center justify-center transition ${
                                   slotDone
                                     ? 'bg-emerald-600 text-white'
                                     : 'bg-surface border border-line text-muted'
@@ -926,103 +1218,197 @@ export function TargetView({
                       </div>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          </section>
 
-          {/* Ringkasan Minggu Card */}
+                  {/* Expandable Bunpou List Panel */}
+                  {hasBunpouPanel && isBunpouExpanded && (
+                    <div className="border-t border-line bg-subtle">
+                      <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-line">
+                        <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted">
+                          Daftar pola hari ini
+                        </span>
+                        <span className="text-[10.5px] text-muted">
+                          Ketuk pola untuk pelajari
+                        </span>
+                      </div>
+                      <div className="divide-y divide-line">
+                        {bunpouItems.map((item) => {
+                          const subId = `g${item.grammarId}`;
+                          const itemDone = Boolean(scheduleDone[`${task.key}_${subId}`]);
+                          return (
+                            <div
+                              key={item.grammarId}
+                              className="flex items-center gap-2 pr-2.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onExecuteScheduleAction({
+                                    kind: 'bunpou-chapter',
+                                    chapterNum: item.chapterNum,
+                                    grammarId: item.grammarId,
+                                    scopedGrammarIds: bunpouItems.map((b) => b.grammarId),
+                                    scopeLabel: task.title,
+                                    taskKey: task.key,
+                                  })
+                                }
+                                className="flex-1 min-w-0 px-3.5 py-3 flex items-center gap-2.5 text-left active:bg-surface transition"
+                              >
+                                <span
+                                  className={`w-7 h-7 rounded-xl text-[11px] font-extrabold tabular-nums flex items-center justify-center shrink-0 transition ${
+                                    itemDone
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-surface border border-line text-accent'
+                                  }`}
+                                >
+                                  {itemDone ? (
+                                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                  ) : (
+                                    `#${item.orderNum}`
+                                  )}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className={`text-[13.5px] font-extrabold leading-snug truncate ${
+                                      itemDone ? 'line-through text-muted' : 'text-ink'
+                                    }`}
+                                  >
+                                    {item.title}
+                                  </div>
+                                  <div className="text-[11px] text-muted truncate mt-0.5">
+                                    {item.meaning || 'Pelajari penjelasan & contoh kalimat'}
+                                  </div>
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                aria-label={`Tandai pola ${item.title}`}
+                                aria-pressed={itemDone}
+                                onClick={() =>
+                                  onToggleKotobaSession(task.key, subId, bunpouSubIds)
+                                }
+                                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition ${
+                                  itemDone
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-surface border border-line text-muted'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5 stroke-[2.6]" />
+                              </button>
+                              <ChevronRight className="w-4 h-4 text-muted shrink-0 pointer-events-none" />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+
+          {/* Collapsible Ringkasan Minggu Card */}
           <section className="ocean-card overflow-hidden">
-            <div className="px-4 py-3 border-b border-line flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setWeekSummaryOpen((v) => !v)}
+              aria-expanded={weekSummaryOpen}
+              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left"
+            >
               <h3 className="text-[11px] font-bold uppercase tracking-wider text-muted">
                 Ringkasan Minggu {plan.weekNum}
               </h3>
-              <span className="text-[11px] text-muted">Ketuk hari</span>
-            </div>
-            <div className="divide-y divide-line">
-              {plan.days.map((d) => {
-                const active = d.dayIdx === selectedDay.dayIdx;
-                const reqTasks = d.tasks.filter((t) => !t.optional);
-                const doneCount = reqTasks.filter((t) =>
-                  Boolean(scheduleDone[t.key])
-                ).length;
-                const isComplete = reqTasks.length > 0 && doneCount === reqTasks.length;
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent">
+                <span>{weekSummaryOpen ? 'Tutup' : 'Lihat 7 hari'}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                    weekSummaryOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </span>
+            </button>
+            {weekSummaryOpen && (
+              <div className="divide-y divide-line border-t border-line">
+                {plan.days.map((d) => {
+                  const active = d.dayIdx === selectedDay.dayIdx;
+                  const reqTasks = d.tasks.filter((t) => !t.optional);
+                  const doneCount = reqTasks.filter((t) =>
+                    Boolean(scheduleDone[t.key])
+                  ).length;
+                  const isComplete = reqTasks.length > 0 && doneCount === reqTasks.length;
 
-                return (
-                  <button
-                    key={d.dayIdx}
-                    type="button"
-                    onClick={() => setSelectedDayIdx(d.dayIdx)}
-                    className={`w-full px-4 py-3 text-left flex items-center justify-between gap-2 transition ${
-                      active ? 'bg-primary-soft' : 'active:bg-subtle'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${getDotClass(
-                          d.type,
-                          false
-                        )}`}
-                      />
-                      <span className="text-xs font-extrabold text-ink w-5 shrink-0">
-                        {d.shortName}
+                  return (
+                    <button
+                      key={d.dayIdx}
+                      type="button"
+                      onClick={() => setSelectedDayIdx(d.dayIdx)}
+                      className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-2 transition ${
+                        active ? 'bg-primary-soft' : 'active:bg-subtle'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${getDotClass(
+                            d.type,
+                            false
+                          )}`}
+                        />
+                        <span className="text-xs font-extrabold text-ink w-5 shrink-0">
+                          {d.shortName}
+                        </span>
+                        <span className="text-[10.5px] text-muted w-7 shrink-0">
+                          {d.weekdayShort}
+                        </span>
+                        <span className="text-[11px] text-muted truncate">
+                          {d.summary}
+                        </span>
+                      </div>
+                      <span className="text-[10.5px] font-bold text-muted tabular-nums shrink-0">
+                        {d.type === 'free'
+                          ? 'Bebas'
+                          : isComplete
+                            ? 'Selesai'
+                            : `${doneCount}/${reqTasks.length}`}
                       </span>
-                      <span className="text-[10.5px] text-muted w-7 shrink-0">
-                        {d.weekdayShort}
-                      </span>
-                      <span className="text-[11px] text-muted truncate">
-                        {d.summary}
-                      </span>
-                    </div>
-                    <span className="text-[10.5px] font-bold text-muted tabular-nums shrink-0">
-                      {d.type === 'free'
-                        ? 'Bebas'
-                        : isComplete
-                          ? 'Selesai'
-                          : `${doneCount}/${reqTasks.length}`}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </section>
 
-          {/* Peta Selesai Card */}
-          <section className="ocean-card overflow-hidden">
-            <div className="px-4 py-3 border-b border-line">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-muted">
-                Peta Selesai JLPT {currentConfig.level.toUpperCase()}
-              </h3>
-            </div>
-            <div className="divide-y divide-line text-xs">
-              <div className="px-4 py-3 flex items-center justify-between">
-                <span className="text-ink font-semibold">
-                  Bunpou ({plan.totalBunpouChapters} Bab)
-                </span>
-                <span className="font-bold text-muted tabular-nums">
-                  Minggu 1–{plan.totalBunpouWeeks}
-                </span>
+          {/* Compact 3-Tile Peta Selesai */}
+          <div className="grid grid-cols-3 gap-2">
+            <div className="ocean-card px-3 py-2.5 text-center space-y-0.5">
+              <div className="text-[10px] font-semibold text-muted">Bunpou</div>
+              <div className="text-[12px] font-extrabold text-ink tabular-nums">
+                Mgg 1–{plan.totalBunpouWeeks}
               </div>
-              <div className="px-4 py-3 flex items-center justify-between">
-                <span className="text-ink font-semibold">
-                  Kotoba ({plan.totalKotobaDays} Hari)
-                </span>
-                <span className="font-bold text-muted tabular-nums">
-                  Minggu 1–{plan.totalKotobaWeeks}
-                </span>
-              </div>
-              <div className="px-4 py-3 flex items-center justify-between">
-                <span className="text-ink font-semibold">
-                  Fukushu &amp; Simulasi ({plan.totalSimPackages} Pkt)
-                </span>
-                <span className="font-bold text-muted tabular-nums">
-                  {bufferWeeks > 0
-                    ? `Minggu ${plan.totalMaterialWeeks + 1}–${plan.totalExamWeeks}`
-                    : 'Di sela jadwal'}
-                </span>
+              <div className="text-[9.5px] text-muted tabular-nums">
+                {plan.totalBunpouChapters} Bab
               </div>
             </div>
-          </section>
+            <div className="ocean-card px-3 py-2.5 text-center space-y-0.5">
+              <div className="text-[10px] font-semibold text-muted">Kotoba</div>
+              <div className="text-[12px] font-extrabold text-ink tabular-nums">
+                Mgg 1–{plan.totalKotobaWeeks}
+              </div>
+              <div className="text-[9.5px] text-muted tabular-nums">
+                {plan.totalKotobaDays} Hari
+              </div>
+            </div>
+            <div className="ocean-card px-3 py-2.5 text-center space-y-0.5">
+              <div className="text-[10px] font-semibold text-muted">Review</div>
+              <div className="text-[12px] font-extrabold text-ink tabular-nums">
+                {bufferWeeks > 0
+                  ? `Mgg ${plan.totalMaterialWeeks + 1}–${plan.totalExamWeeks}`
+                  : 'Di sela'}
+              </div>
+              <div className="text-[9.5px] text-muted tabular-nums">
+                {plan.totalSimPackages} Pkt
+              </div>
+            </div>
+          </div>
           <p className="text-[11px] text-muted px-1 leading-snug">
             Hari tanpa soal manual (mis. N2 Hari 21–35) otomatis memakai Latihan Otomatis 20 soal.
           </p>
@@ -1183,10 +1569,18 @@ export function TargetView({
 
           {/* 2x2 Bento Stat Grid */}
           <div className="grid grid-cols-2 gap-2.5">
-            <div className="ocean-card p-3.5 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
-                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-                <span>Streak Belajar</span>
+            <div className="ocean-card p-3.5 space-y-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-50 text-amber-600'
+                  }`}
+                >
+                  <Flame className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-semibold text-muted leading-tight">
+                  Streak Belajar
+                </span>
               </div>
               <div className="text-[22px] font-extrabold text-ink tabular-nums leading-tight">
                 {streakDays}{' '}
@@ -1195,10 +1589,18 @@ export function TargetView({
               <div className="text-[10.5px] text-muted">aktif beruntun</div>
             </div>
 
-            <div className="ocean-card p-3.5 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
-                <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
-                <span>Waktu Belajar</span>
+            <div className="ocean-card p-3.5 space-y-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-sky-500/15 text-sky-300' : 'bg-sky-50 text-sky-600'
+                  }`}
+                >
+                  <Clock className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-semibold text-muted leading-tight">
+                  Waktu Belajar
+                </span>
               </div>
               <div className="text-[22px] font-extrabold text-ink tabular-nums leading-tight">
                 {todayMinLabel}
@@ -1208,10 +1610,18 @@ export function TargetView({
               </div>
             </div>
 
-            <div className="ocean-card p-3.5 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                <span>Kotoba Hari Ini</span>
+            <div className="ocean-card p-3.5 space-y-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-600'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-semibold text-muted leading-tight">
+                  Kotoba Hari Ini
+                </span>
               </div>
               <div className="text-[22px] font-extrabold text-ink tabular-nums leading-tight">
                 {todayLearnedCount}
@@ -1222,10 +1632,18 @@ export function TargetView({
               </div>
             </div>
 
-            <div className="ocean-card p-3.5 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
-                <span className="w-2 h-2 rounded-full bg-violet-500 shrink-0" />
-                <span>Rata-rata Simulasi</span>
+            <div className="ocean-card p-3.5 space-y-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                    isDark ? 'bg-violet-500/15 text-violet-300' : 'bg-violet-50 text-violet-600'
+                  }`}
+                >
+                  <Trophy className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-semibold text-muted leading-tight">
+                  Rata-rata Ujian
+                </span>
               </div>
               <div className="text-[22px] font-extrabold text-ink tabular-nums leading-tight">
                 {avgSimScore !== null ? `${avgSimScore}%` : '—'}
@@ -1236,80 +1654,359 @@ export function TargetView({
             </div>
           </div>
 
-          {/* Capsule Vertical 7-Day Activity Chart */}
-          <section className="ocean-card p-4 space-y-3.5">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[11px] font-semibold text-muted">
-                  Aktivitas 7 Hari
-                </div>
-                <div className="text-xl font-extrabold text-ink tabular-nums leading-tight mt-0.5">
-                  {chartMetric === 'kotoba'
-                    ? `${week7Words} kata`
-                    : `${week7Min} mnt`}
-                </div>
-              </div>
-              <div className="p-0.5 rounded-full bg-subtle border border-line flex items-center shrink-0">
-                {(
-                  [
-                    ['kotoba', 'Kotoba'],
-                    ['menit', 'Menit'],
-                  ] as const
-                ).map(([m, label]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setChartMetric(m)}
-                    className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold transition ${
-                      chartMetric === m ? 'bg-surface text-ink shadow-sm' : 'text-muted'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
+          {/* Calendar-Aligned Weekly & Monthly Statistics Card */}
+          {(() => {
+            const dailyGoalVal = chartMetric === 'kotoba' ? totalSessionWords : 30;
+            const unitShort = chartMetric === 'kotoba' ? 'kata' : 'mnt';
+            const periodDays = statRange === 'mingguan' ? calWeekDays : calMonthData.realDays;
+            const periodTotal = periodDays.reduce(
+              (acc, d) => acc + (chartMetric === 'kotoba' ? d.words : d.minutes),
+              0
+            );
+            const activeDaysCount = periodDays.filter(
+              (d) => d.words > 0 || d.seconds > 0 || d.quizzes > 0
+            ).length;
+            const elapsedDaysCount = periodDays.filter((d) => !d.isFuture).length;
+            const avgPerActive =
+              activeDaysCount > 0 ? Math.round(periodTotal / activeDaysCount) : 0;
 
-            <div className="grid grid-cols-7 gap-1.5 pt-1">
-              {last7Days.map((d) => {
-                const val = chartMetric === 'kotoba' ? d.words : d.minutes;
-                const fillPct =
-                  val > 0 ? Math.max(12, Math.round((val / maxChartVal) * 100)) : 0;
-                return (
-                  <div key={d.iso} className="flex flex-col items-center gap-1.5">
-                    <span
-                      className={`text-[10px] tabular-nums leading-none ${
-                        d.isToday ? 'font-extrabold text-ink' : 'text-muted'
-                      }`}
+            const weekChartMax = Math.max(
+              dailyGoalVal,
+              ...calWeekDays.map((d) => (chartMetric === 'kotoba' ? d.words : d.minutes)),
+              1
+            );
+            const targetBarBottomPx = Math.round((dailyGoalVal / weekChartMax) * 76) + 32;
+
+            const bestMonthDay = calMonthData.realDays.reduce<{
+              iso: string;
+              val: number;
+            } | null>((best, d) => {
+              const v = chartMetric === 'kotoba' ? d.words : d.minutes;
+              if (v <= 0 || !d.iso) return best;
+              if (!best || v > best.val) return { iso: d.iso, val: v };
+              return best;
+            }, null);
+
+            const selWords = dailyLearned[selectedStatDate] || 0;
+            const selSec = studySecondsByDate[selectedStatDate] || 0;
+            const selMinLabel =
+              selSec === 0 ? '0 mnt' : selSec < 60 ? '<1 mnt' : `${Math.round(selSec / 60)} mnt`;
+            const selQuizzes = quizCountByDate[selectedStatDate] || 0;
+            const hasSelActivity = selWords > 0 || selSec > 0 || selQuizzes > 0;
+
+            const getHeatClass = (val: number, isFuture: boolean) => {
+              if (val <= 0) {
+                return `bg-subtle text-muted ${isFuture ? 'opacity-40' : ''}`;
+              }
+              const ratio = val / Math.max(1, dailyGoalVal);
+              if (ratio >= 1) {
+                return 'bg-primary text-white font-extrabold';
+              }
+              if (ratio >= 0.4) {
+                return isDark
+                  ? 'bg-sky-600/60 text-white font-bold'
+                  : 'bg-sky-300 text-sky-950 font-bold';
+              }
+              return isDark
+                ? 'bg-sky-900/40 text-sky-200 font-semibold'
+                : 'bg-sky-100 text-sky-900 font-semibold';
+            };
+
+            return (
+              <section className="ocean-card p-4 space-y-3.5">
+                {/* Header + Mingguan/Bulanan Switcher */}
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-ink">Statistik Belajar</h3>
+                  <div className="p-0.5 rounded-full bg-subtle border border-line flex items-center shrink-0">
+                    {(
+                      [
+                        ['mingguan', 'Mingguan'],
+                        ['bulanan', 'Bulanan'],
+                      ] as const
+                    ).map(([rng, label]) => (
+                      <button
+                        key={rng}
+                        type="button"
+                        onClick={() => setStatRange(rng)}
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold whitespace-nowrap transition ${
+                          statRange === rng
+                            ? 'bg-surface text-ink shadow-sm'
+                            : 'text-muted hover:text-ink'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Period Navigator + Metric Switcher */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        statRange === 'mingguan'
+                          ? setStatWeekOffset((o) => o - 1)
+                          : setStatMonthOffset((o) => o - 1)
+                      }
+                      aria-label={
+                        statRange === 'mingguan' ? 'Minggu sebelumnya' : 'Bulan sebelumnya'
+                      }
+                      className="w-7 h-7 rounded-full border border-line bg-surface flex items-center justify-center text-ink shrink-0 active:bg-subtle"
                     >
-                      {val}
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[12px] font-extrabold text-ink tabular-nums px-1 truncate">
+                      {statRange === 'mingguan' ? calWeekRangeLabel : calMonthData.label}
                     </span>
-                    <div className="w-[18px] h-[88px] rounded-full bg-subtle flex items-end overflow-hidden">
-                      {fillPct > 0 && (
-                        <div
-                          className={`w-full rounded-full transition-all duration-300 ${
-                            d.isToday
-                              ? 'bg-primary'
-                              : isDark
-                                ? 'bg-slate-500'
-                                : 'bg-slate-300'
+                    <button
+                      type="button"
+                      disabled={statRange === 'mingguan' ? statWeekOffset >= 0 : statMonthOffset >= 0}
+                      onClick={() =>
+                        statRange === 'mingguan'
+                          ? setStatWeekOffset((o) => Math.min(0, o + 1))
+                          : setStatMonthOffset((o) => Math.min(0, o + 1))
+                      }
+                      aria-label={
+                        statRange === 'mingguan' ? 'Minggu berikutnya' : 'Bulan berikutnya'
+                      }
+                      className="w-7 h-7 rounded-full border border-line bg-surface flex items-center justify-center text-ink shrink-0 active:bg-subtle disabled:opacity-40"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="p-0.5 rounded-full bg-subtle border border-line flex items-center shrink-0">
+                    {(
+                      [
+                        ['kotoba', 'Kotoba'],
+                        ['menit', 'Menit'],
+                      ] as const
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setChartMetric(m)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition ${
+                          chartMetric === m ? 'bg-surface text-ink shadow-sm' : 'text-muted'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3-Tile Period KPI Strip */}
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-2xl bg-subtle px-2.5 py-2 text-center">
+                    <div className="text-[9.5px] font-semibold text-muted">Total</div>
+                    <div className="text-[12.5px] font-extrabold text-ink tabular-nums mt-0.5 whitespace-nowrap">
+                      {periodTotal.toLocaleString('id-ID')} {unitShort}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-subtle px-2.5 py-2 text-center">
+                    <div className="text-[9.5px] font-semibold text-muted">Hari Aktif</div>
+                    <div className="text-[12.5px] font-extrabold text-ink tabular-nums mt-0.5 whitespace-nowrap">
+                      {activeDaysCount}/{Math.max(1, elapsedDaysCount)} hr
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-subtle px-2.5 py-2 text-center">
+                    <div className="text-[9.5px] font-semibold text-muted">Rata-rata</div>
+                    <div className="text-[12.5px] font-extrabold text-ink tabular-nums mt-0.5 whitespace-nowrap">
+                      {avgPerActive} {unitShort}/hr
+                    </div>
+                  </div>
+                </div>
+
+                {/* Weekly Calendar Bar Chart (Mon–Sun) */}
+                {statRange === 'mingguan' && (
+                  <div className="space-y-1.5 pt-2">
+                    <div className="relative h-[136px]">
+                      {/* Dashed Target Reference Line */}
+                      <div
+                        className="absolute left-0 right-0 border-t border-dashed border-line pointer-events-none z-0"
+                        style={{ bottom: `${targetBarBottomPx}px` }}
+                      >
+                        <span className="absolute right-0 -top-[16px] text-[9px] font-bold text-muted bg-surface px-1 tabular-nums leading-tight">
+                          Target {dailyGoalVal}
+                        </span>
+                      </div>
+
+                      <div className="h-full grid grid-cols-7 gap-1.5 items-end relative z-[1]">
+                        {calWeekDays.map((d) => {
+                          const val = chartMetric === 'kotoba' ? d.words : d.minutes;
+                          const isSelected = selectedStatDate === d.iso;
+                          const hitGoal = val >= dailyGoalVal && val > 0;
+                          const barPx =
+                            val > 0 ? Math.max(10, Math.round((val / weekChartMax) * 76)) : 4;
+                          return (
+                            <button
+                              key={d.iso}
+                              type="button"
+                              onClick={() => setSelectedStatDate(d.iso)}
+                              aria-label={`${d.weekday} ${d.dayNum}: ${val} ${unitShort}`}
+                              className="flex flex-col items-center justify-end gap-1 h-full min-w-0 group"
+                            >
+                              <span
+                                className={`text-[9.5px] tabular-nums leading-none ${
+                                  val > 0
+                                    ? d.isToday || isSelected
+                                      ? 'font-extrabold text-ink'
+                                      : 'font-semibold text-muted'
+                                    : 'text-muted opacity-50'
+                                }`}
+                              >
+                                {val > 0 ? val : '–'}
+                              </span>
+                              <div className="h-[80px] w-full flex items-end justify-center">
+                                <div
+                                  className={`w-[22px] transition-all duration-300 ${
+                                    val > 0
+                                      ? `rounded-t-xl rounded-b-[4px] ${
+                                          hitGoal
+                                            ? 'bg-emerald-500'
+                                            : d.isToday || isSelected
+                                              ? 'bg-primary'
+                                              : isDark
+                                                ? 'bg-sky-600/70'
+                                                : 'bg-sky-300'
+                                        }`
+                                      : `rounded-full bg-line ${d.isFuture ? 'opacity-40' : ''}`
+                                  }`}
+                                  style={{ height: `${barPx}px` }}
+                                />
+                              </div>
+                              <div
+                                className={`h-[28px] px-1.5 rounded-lg flex flex-col items-center justify-center leading-none transition ${
+                                  isSelected
+                                    ? 'bg-navy text-navy-text'
+                                    : d.isToday
+                                      ? 'bg-primary-soft text-accent'
+                                      : 'text-muted'
+                                }`}
+                              >
+                                <span className="text-[9.5px] font-bold">{d.weekday}</span>
+                                <span className="text-[9px] tabular-nums mt-0.5 opacity-85">
+                                  {d.dayNum}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Monthly Calendar Heatmap Grid */}
+                {statRange === 'bulanan' && (
+                  <div className="space-y-2.5 pt-0.5">
+                    <div className="grid grid-cols-7 gap-1.5 text-center">
+                      {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((w) => (
+                        <span
+                          key={w}
+                          className="text-[9.5px] font-bold text-muted uppercase tracking-wide"
+                        >
+                          {w}
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {calMonthData.cells.map((c, idx) => {
+                        if (!c.iso || c.dayNum === null) {
+                          return <div key={`empty-${idx}`} className="aspect-square" />;
+                        }
+                        const val = chartMetric === 'kotoba' ? c.words : c.minutes;
+                        const isSelected = selectedStatDate === c.iso;
+                        return (
+                          <button
+                            key={c.iso}
+                            type="button"
+                            onClick={() => c.iso && setSelectedStatDate(c.iso)}
+                            aria-label={`${c.dayNum} ${calMonthData.label}: ${c.words} kata, ${c.minutes} menit`}
+                            className={`aspect-square rounded-[11px] flex flex-col items-center justify-center relative text-[11px] tabular-nums transition active:scale-95 ${getHeatClass(
+                              val,
+                              c.isFuture
+                            )} ${
+                              isSelected
+                                ? 'ring-2 ring-navy ring-offset-1 ring-offset-surface'
+                                : c.isToday
+                                  ? 'ring-2 ring-primary'
+                                  : ''
+                            }`}
+                          >
+                            <span className="leading-none">{c.dayNum}</span>
+                            {c.quizzes > 0 && (
+                              <span
+                                className={`w-1 h-1 rounded-full absolute bottom-1 ${
+                                  val >= dailyGoalVal && val > 0 ? 'bg-white' : 'bg-amber-500'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-muted pt-0.5 flex-wrap">
+                      <div className="flex items-center gap-1">
+                        <span>Kurang</span>
+                        <span className="w-3 h-3 rounded-[4px] bg-subtle border border-line" />
+                        <span
+                          className={`w-3 h-3 rounded-[4px] ${
+                            isDark ? 'bg-sky-900/40' : 'bg-sky-100'
                           }`}
-                          style={{ height: `${fillPct}%` }}
                         />
+                        <span
+                          className={`w-3 h-3 rounded-[4px] ${
+                            isDark ? 'bg-sky-600/60' : 'bg-sky-300'
+                          }`}
+                        />
+                        <span className="w-3 h-3 rounded-[4px] bg-primary" />
+                        <span>Target</span>
+                      </div>
+                      {bestMonthDay && (
+                        <span className="tabular-nums">
+                          Terbaik: {formatWeekdayDateShortId(bestMonthDay.iso)} ·{' '}
+                          <strong className="text-ink">
+                            {bestMonthDay.val} {unitShort}
+                          </strong>
+                        </span>
                       )}
                     </div>
-                    <span
-                      className={`text-[10px] leading-none whitespace-nowrap ${
-                        d.isToday ? 'font-extrabold text-ink' : 'text-muted'
-                      }`}
-                    >
-                      {d.weekday}
-                    </span>
                   </div>
-                );
-              })}
-            </div>
-          </section>
+                )}
+
+                {/* Interactive Selected Date Detail Strip */}
+                <div className="rounded-2xl bg-subtle border border-line px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11.5px] font-extrabold text-ink whitespace-nowrap">
+                      {formatWeekdayDateShortId(selectedStatDate)}
+                    </span>
+                    {selectedStatDate === todayIso && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-primary-soft text-accent text-[9.5px] font-bold">
+                        Hari Ini
+                      </span>
+                    )}
+                  </div>
+                  {hasSelActivity ? (
+                    <div className="flex items-center gap-2 text-[11px] font-bold text-ink tabular-nums">
+                      <span>{selWords} kata</span>
+                      <span className="text-muted">·</span>
+                      <span>{selMinLabel}</span>
+                      <span className="text-muted">·</span>
+                      <span>{selQuizzes} simulasi</span>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-muted">Belum ada aktivitas</span>
+                  )}
+                </div>
+              </section>
+            );
+          })()}
 
           {/* Material Progress Breakdown */}
           <section className="ocean-card p-4 space-y-3">
@@ -1344,7 +2041,7 @@ export function TargetView({
                   val: levelSimCount,
                   max: plan.totalSimPackages,
                   unit: 'Paket',
-                  barClass: 'bg-primary',
+                  barClass: 'bg-amber-500',
                 },
               ].map((row) => {
                 const pct =

@@ -22,12 +22,27 @@ export interface KotobaSessionFilter {
   allSlotIds?: string[];
 }
 
+export interface ScheduleBunpouItem {
+  grammarId: number;
+  chapterNum: number;
+  orderNum: number; // 1-based position within chapter
+  title: string; // stripFurigana(g.t)
+  meaning: string; // g.a
+}
+
 export type ScheduleAction =
   | { kind: 'kotoba'; day: number; range?: Omit<KotobaSessionFilter, 'day'> }
   | { kind: 'flashcard-part'; day: number; part: 1 | 2 }
   | { kind: 'flashcard-day'; day: number }
   | { kind: 'flashcard-picker' }
-  | { kind: 'bunpou-chapter'; chapterNum: number; grammarId?: number }
+  | {
+      kind: 'bunpou-chapter';
+      chapterNum: number;
+      grammarId?: number;
+      scopedGrammarIds?: number[];
+      scopeLabel?: string;
+      taskKey?: string;
+    }
   | { kind: 'simulasi'; subTab?: 'ujian' | 'sulit' | 'riwayat'; day?: number };
 
 export interface ScheduleTask {
@@ -39,6 +54,7 @@ export interface ScheduleTask {
   action: ScheduleAction;
   optional?: boolean;
   wordRange?: { start: number; end: number };
+  bunpouItems?: ScheduleBunpouItem[];
 }
 
 export interface ScheduleDayPlan {
@@ -254,6 +270,24 @@ function formatGrammarSlot(
   };
 }
 
+function buildBunpouItems(
+  bunpouData: BunpouDataset | null,
+  chapterNum: number,
+  ids: number[],
+  startOrder1Based: number
+): ScheduleBunpouItem[] {
+  return ids.map((gid, idx) => {
+    const g = bunpouData?.grammars[String(gid)];
+    return {
+      grammarId: gid,
+      chapterNum,
+      orderNum: startOrder1Based + idx,
+      title: g ? stripFurigana(g.t) : `Pola #${startOrder1Based + idx}`,
+      meaning: g?.a || '',
+    };
+  });
+}
+
 export function buildWeeklySchedule(params: {
   level: JlptLevel;
   weekNum: number;
@@ -426,8 +460,18 @@ export function buildWeeklySchedule(params: {
             subtitle: chA ? `${stripFurigana(chA.title)} (${chA.grammarIds.length} pola)` : 'Review pola penting',
             actionLabel: 'Buka',
             action: chA
-              ? { kind: 'bunpou-chapter', chapterNum: chA.num }
+              ? {
+                  kind: 'bunpou-chapter',
+                  chapterNum: chA.num,
+                  grammarId: chA.grammarIds[0],
+                  scopedGrammarIds: chA.grammarIds,
+                  scopeLabel: `Ulang ${chA.label}`,
+                  taskKey: makeKey(0, 'bp_rev'),
+                }
               : { kind: 'simulasi', subTab: 'ujian' },
+            bunpouItems: chA
+              ? buildBunpouItems(bunpouData, chA.num, chA.grammarIds, 1)
+              : undefined,
           },
         ],
       },
@@ -512,8 +556,18 @@ export function buildWeeklySchedule(params: {
             subtitle: chB ? `${stripFurigana(chB.title)} (${chB.grammarIds.length} pola)` : 'Review pola penting',
             actionLabel: 'Buka',
             action: chB
-              ? { kind: 'bunpou-chapter', chapterNum: chB.num }
+              ? {
+                  kind: 'bunpou-chapter',
+                  chapterNum: chB.num,
+                  grammarId: chB.grammarIds[0],
+                  scopedGrammarIds: chB.grammarIds,
+                  scopeLabel: `Ulang ${chB.label}`,
+                  taskKey: makeKey(3, 'bp_rev'),
+                }
               : { kind: 'simulasi', subTab: 'ujian' },
+            bunpouItems: chB
+              ? buildBunpouItems(bunpouData, chB.num, chB.grammarIds, 1)
+              : undefined,
           },
         ],
       },
@@ -739,7 +793,11 @@ export function buildWeeklySchedule(params: {
                   kind: 'bunpou-chapter' as const,
                   chapterNum: chapter.num,
                   grammarId: splitIds[0][0],
+                  scopedGrammarIds: splitIds[0],
+                  scopeLabel: slot0Info.title,
+                  taskKey: makeKey(0, 'bp_s0'),
                 },
+                bunpouItems: buildBunpouItems(bunpouData, chapter.num, splitIds[0], pos0),
               },
             ]
           : []),
@@ -799,7 +857,11 @@ export function buildWeeklySchedule(params: {
                   kind: 'bunpou-chapter' as const,
                   chapterNum: chapter.num,
                   grammarId: splitIds[1][0],
+                  scopedGrammarIds: splitIds[1],
+                  scopeLabel: slot1Info.title,
+                  taskKey: makeKey(1, 'bp_s1'),
                 },
+                bunpouItems: buildBunpouItems(bunpouData, chapter.num, splitIds[1], pos1),
               },
             ]
           : []),
@@ -845,7 +907,20 @@ export function buildWeeklySchedule(params: {
                 title: `Fukushu Bunpou ${chLabel} (#1–#${splitIds[0].length + splitIds[1].length})`,
                 subtitle: `Ulang ringkas ${splitIds[0].length + splitIds[1].length} pola setengah bab`,
                 actionLabel: 'Buka',
-                action: { kind: 'bunpou-chapter' as const, chapterNum: chapter.num },
+                action: {
+                  kind: 'bunpou-chapter' as const,
+                  chapterNum: chapter.num,
+                  grammarId: splitIds[0][0] ?? splitIds[1][0],
+                  scopedGrammarIds: [...splitIds[0], ...splitIds[1]],
+                  scopeLabel: `Fukushu ${chLabel} (#1–#${splitIds[0].length + splitIds[1].length})`,
+                  taskKey: makeKey(2, 'bp_mid'),
+                },
+                bunpouItems: buildBunpouItems(
+                  bunpouData,
+                  chapter.num,
+                  [...splitIds[0], ...splitIds[1]],
+                  1
+                ),
               },
             ]
           : []),
@@ -917,7 +992,11 @@ export function buildWeeklySchedule(params: {
                   kind: 'bunpou-chapter' as const,
                   chapterNum: chapter.num,
                   grammarId: splitIds[2][0],
+                  scopedGrammarIds: splitIds[2],
+                  scopeLabel: slot2Info.title,
+                  taskKey: makeKey(3, 'bp_s2'),
                 },
+                bunpouItems: buildBunpouItems(bunpouData, chapter.num, splitIds[2], pos2),
               },
             ]
           : []),
@@ -986,7 +1065,11 @@ export function buildWeeklySchedule(params: {
                   kind: 'bunpou-chapter' as const,
                   chapterNum: chapter.num,
                   grammarId: splitIds[3][0],
+                  scopedGrammarIds: splitIds[3],
+                  scopeLabel: slot3Info.title,
+                  taskKey: makeKey(4, 'bp_s3'),
                 },
+                bunpouItems: buildBunpouItems(bunpouData, chapter.num, splitIds[3], pos3),
               },
             ]
           : []),

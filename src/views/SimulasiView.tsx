@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
+  Check,
   Clock,
   Play,
   AlertCircle,
@@ -11,6 +13,7 @@ import {
   ChevronUp,
   Flag,
   LayoutGrid,
+  List,
   X,
   RotateCcw,
 } from 'lucide-react';
@@ -90,6 +93,9 @@ export function SimulasiView({
 }: SimulasiViewProps) {
   const [subTab, setSubTab] = useState<'ujian' | 'sulit' | 'riwayat'>(initialSubTab);
   const [selectedDay, setSelectedDay] = useState(1);
+  const [pkgFilter, setPkgFilter] = useState<'all' | 'official' | 'auto' | 'todo'>('all');
+  const [sheetFilter, setSheetFilter] = useState<'all' | 'official' | 'auto' | 'done'>('all');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [expandedHistId, setExpandedHistId] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const [exam, setExam] = useState<ActiveExamState | null>(null);
@@ -151,6 +157,56 @@ export function SimulasiView({
 
   const manualDurationSec = data?.level === 'n4' ? 1500 : 1800;
   const manualDurationMin = Math.round(manualDurationSec / 60);
+
+  const { bestScoreByDay, bestScoreByMix } = useMemo(() => {
+    const byDay: Record<number, number> = {};
+    const byMix: Record<string, number> = {};
+    const lvl = data?.level;
+    const dayOffset = data?.dayOffset || 0;
+    for (const h of quizHistory) {
+      if (h.mode !== 'kotoba') continue;
+      if (h.dataset ? h.dataset !== datasetKey : Boolean(lvl && h.level !== lvl)) continue;
+      const mixMatch = String(h.title || '').match(/Part\s+([A-Za-z0-9]+)/i);
+      if (mixMatch) {
+        const part = mixMatch[1];
+        byMix[part] = byMix[part] !== undefined ? Math.max(byMix[part], h.score) : h.score;
+        continue;
+      }
+      const dayMatch = String(h.title || '').match(/(?:Hari|Bab)\s+(\d+)\b/i);
+      if (dayMatch) {
+        const dispNum = Number(dayMatch[1]);
+        const internalDay = dispNum - dayOffset;
+        if (internalDay > 0) {
+          byDay[internalDay] =
+            byDay[internalDay] !== undefined
+              ? Math.max(byDay[internalDay], h.score)
+              : h.score;
+        }
+      }
+    }
+    return { bestScoreByDay: byDay, bestScoreByMix: byMix };
+  }, [quizHistory, datasetKey, data?.level, data?.dayOffset]);
+
+  const packageList = useMemo(() => {
+    const dayLabel = data?.dayLabel || 'Hari';
+    const dayOffset = data?.dayOffset || 0;
+    return dayKeys.map((dk) => {
+      const dayNum = Number(dk);
+      const displayNum = dayNum + dayOffset;
+      const manualLen = data?.quizzes[dk]?.length || 0;
+      const hasManual = manualLen > 0;
+      return {
+        dayNum,
+        displayNum,
+        label: `${dayLabel} ${displayNum}`,
+        shortBadge: `${dayLabel === 'Bab' ? 'B' : 'H'}${displayNum}`,
+        hasManual,
+        qCount: hasManual ? manualLen : 20,
+        durationMin: hasManual ? manualDurationMin : 15,
+        bestScore: bestScoreByDay[dayNum] ?? null,
+      };
+    });
+  }, [dayKeys, data, manualDurationMin, bestScoreByDay]);
 
   function startDayExam(dayNum: number) {
     if (!data) return;
@@ -1017,66 +1073,221 @@ export function SimulasiView({
         ))}
       </div>
 
-      {/* Sub-tab 1: Ujian / Latihan */}
-      {subTab === 'ujian' && (
-        <div className="space-y-3.5">
-          <div className="ocean-card p-4 space-y-3">
-            <div className="text-sm font-extrabold text-ink">
-              Simulasi per {data?.dayLabel || 'Hari'} ({getDatasetLabel(datasetKey)})
-            </div>
-            <select
-              value={selectedDay}
-              onChange={(e) => setSelectedDay(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-subtle border border-line text-sm font-bold text-ink"
-            >
-              {dayKeys.map((dk) => {
-                const dn = Number(dk);
-                const hasManual = Boolean(data?.quizzes[dk]?.length);
-                return (
-                  <option key={dk} value={dn}>
-                    {data?.dayLabel || 'Hari'} {dn + (data?.dayOffset || 0)} —{' '}
-                    {hasManual
-                      ? `Ujian Resmi (${data?.quizzes[dk].length} soal · ${manualDurationMin} mnt)`
-                      : 'Latihan Otomatis (20 soal · 15 mnt)'}
-                  </option>
-                );
-              })}
-            </select>
-            <button
-              type="button"
-              onClick={() => startDayExam(selectedDay)}
-              className="w-full py-3 rounded-full bg-navy text-navy-text text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.99] transition shadow-sm"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Mulai Simulasi</span>
-            </button>
-          </div>
+      {/* Sub-tab 1: Ujian / Latihan (Modern Dribbble Hub, Zero Native <select>) */}
+      {subTab === 'ujian' && (() => {
+        const selectedPkg =
+          packageList.find((p) => p.dayNum === selectedDay) || packageList[0] || null;
+        const officialCount = packageList.filter((p) => p.hasManual).length;
+        const autoCount = packageList.length - officialCount;
+        const doneCount = packageList.filter((p) => p.bestScore !== null).length;
+        const hasBothTypes = officialCount > 0 && autoCount > 0;
 
-          {data && Object.keys(data.mixQuizzes).length > 0 && (
-            <div className="space-y-2.5">
-              <h3 className="text-sm font-extrabold text-ink px-0.5">Simulasi Gabungan</h3>
-              <div className="grid grid-cols-2 gap-2.5">
-                {Object.keys(data.mixQuizzes).map((part) => (
-                  <button
-                    key={part}
-                    type="button"
-                    onClick={() => startMixExam(part)}
-                    className="ocean-card p-3.5 text-left space-y-2 active:scale-[0.98] transition"
-                  >
-                    <div className="text-sm font-extrabold text-ink">Part {part}</div>
-                    <div className="text-xs text-muted">
-                      {data.mixQuizzes[part].length} soal · {manualDurationMin} mnt
-                    </div>
-                    <span className="inline-block text-[11px] font-bold px-3 py-1 rounded-full bg-primary-soft text-accent">
-                      Mulai
+        const visiblePackages = packageList.filter((p) => {
+          if (pkgFilter === 'official') return p.hasManual;
+          if (pkgFilter === 'auto') return !p.hasManual;
+          if (pkgFilter === 'todo') return p.bestScore === null;
+          return true;
+        });
+
+        return (
+          <div className="space-y-3.5">
+            {/* 1. Featured Selected Package Hero Card */}
+            {selectedPkg && (
+              <section className="rounded-[22px] p-4 border bg-[var(--hero-bg)] border-[var(--hero-border)] text-[var(--hero-ink)] shadow-sm space-y-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--hero-accent)]">
+                      Simulasi {getDatasetLabel(datasetKey)}
                     </span>
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--hero-chip-bg)] text-[10px] font-bold">
+                      {selectedPkg.hasManual ? 'Ujian Resmi' : 'Latihan Otomatis'}
+                    </span>
+                  </div>
+                  {selectedPkg.bestScore !== null && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10.5px] font-extrabold tabular-nums">
+                      Terbaik {selectedPkg.bestScore}%
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <div className="text-[22px] font-extrabold leading-tight tracking-[-0.02em]">
+                    {selectedPkg.label}
+                  </div>
+                  <p className="text-[11.5px] text-[var(--hero-muted)] mt-1 tabular-nums">
+                    {selectedPkg.qCount} soal · {selectedPkg.durationMin} menit ·{' '}
+                    {selectedPkg.hasManual ? 'Format ujian JLPT resmi' : 'Soal acak otomatis'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-[1fr_auto] gap-2">
+                  <button
+                    type="button"
+                    onClick={() => startDayExam(selectedPkg.dayNum)}
+                    className="py-2.5 px-4 rounded-full bg-[var(--hero-cta-bg)] text-[var(--hero-cta-ink)] text-xs font-extrabold flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Mulai Simulasi</span>
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen(true)}
+                    className="py-2.5 px-3.5 rounded-full bg-[var(--hero-chip-bg)] text-[var(--hero-ink)] text-xs font-bold flex items-center justify-center gap-1.5 active:opacity-80 transition"
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    <span>Daftar Paket</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* 2. Filterable 5-Column Package Grid */}
+            <section className="ocean-card p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-extrabold text-ink">
+                  Pilih Paket per {data?.dayLabel || 'Hari'}
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-subtle text-[10.5px] font-bold text-muted tabular-nums shrink-0">
+                  {doneCount}/{packageList.length} selesai
+                </span>
               </div>
-            </div>
-          )}
-        </div>
-      )}
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    ['all', `Semua (${packageList.length})`],
+                    ...(hasBothTypes ? [['official', `Resmi (${officialCount})`] as const] : []),
+                    ...(hasBothTypes ? [['auto', `Auto (${autoCount})`] as const] : []),
+                    ['todo', 'Belum'],
+                  ] as Array<['all' | 'official' | 'auto' | 'todo', string]>
+                ).map(([fid, label]) => {
+                  const active = pkgFilter === fid;
+                  return (
+                    <button
+                      key={fid}
+                      type="button"
+                      onClick={() => setPkgFilter(fid)}
+                      className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold whitespace-nowrap border transition shrink-0 ${
+                        active
+                          ? 'bg-navy text-navy-text border-navy'
+                          : 'bg-surface text-muted border-line'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {visiblePackages.length > 0 ? (
+                <div className="grid grid-cols-5 gap-1.5">
+                  {visiblePackages.map((pkg) => {
+                    const isSelected = selectedPkg?.dayNum === pkg.dayNum;
+                    const isDone = pkg.bestScore !== null;
+                    return (
+                      <button
+                        key={pkg.dayNum}
+                        type="button"
+                        onClick={() => setSelectedDay(pkg.dayNum)}
+                        aria-label={`${pkg.label}, ${pkg.hasManual ? 'Ujian Resmi' : 'Latihan Otomatis'}${isDone ? `, skor terbaik ${pkg.bestScore}%` : ''}`}
+                        aria-pressed={isSelected}
+                        className={`py-2 px-1 rounded-[14px] border flex flex-col items-center justify-center gap-0.5 transition active:scale-95 min-w-0 ${
+                          isSelected
+                            ? 'bg-navy text-navy-text border-navy shadow-sm'
+                            : isDone
+                              ? 'bg-success-soft border-success text-ink'
+                              : 'bg-surface border-line text-ink active:bg-subtle'
+                        }`}
+                      >
+                        <span className="text-[13px] font-extrabold tabular-nums leading-tight">
+                          {pkg.displayNum}
+                        </span>
+                        <span
+                          className={`text-[8.5px] font-bold leading-none tabular-nums ${
+                            isSelected
+                              ? 'opacity-85'
+                              : isDone
+                                ? 'text-success'
+                                : pkg.hasManual
+                                  ? 'text-accent'
+                                  : 'text-muted'
+                          }`}
+                        >
+                          {isDone ? `${pkg.bestScore}%` : pkg.hasManual ? 'Resmi' : 'Auto'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-6 text-center text-xs text-muted bg-subtle rounded-2xl">
+                  Semua paket pada filter ini sudah selesai!
+                </div>
+              )}
+
+              <div className="pt-1 border-t border-line flex items-center justify-between gap-2 text-[10.5px] text-muted">
+                <span>
+                  {hasBothTypes
+                    ? 'Resmi 32 soal · Auto 20 soal'
+                    : `${selectedPkg?.qCount || 20} soal / paket`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(true)}
+                  className="font-bold text-accent inline-flex items-center gap-0.5 shrink-0"
+                >
+                  <span>Lihat daftar lengkap</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+            </section>
+
+            {/* 3. Simulasi Gabungan (Mix) Modern Bento Cards */}
+            {data && Object.keys(data.mixQuizzes).length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <h3 className="text-[13px] font-extrabold text-ink">Simulasi Gabungan</h3>
+                  <span className="text-[11px] text-muted">Ujian campuran lintas hari</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {Object.keys(data.mixQuizzes).map((part) => {
+                    const best = bestScoreByMix[part];
+                    return (
+                      <button
+                        key={part}
+                        type="button"
+                        onClick={() => startMixExam(part)}
+                        className="ocean-card p-3.5 text-left space-y-2.5 active:scale-[0.98] transition flex flex-col justify-between"
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span className="w-8 h-8 rounded-xl bg-primary-soft text-accent flex items-center justify-center shrink-0">
+                            <Layers className="w-4 h-4" />
+                          </span>
+                          {best !== undefined && (
+                            <span className="px-2 py-0.5 rounded-full bg-success-soft text-success text-[10px] font-extrabold tabular-nums">
+                              {best}%
+                            </span>
+                          )}
+                        </div>
+                        <div>
+                          <div className="text-sm font-extrabold text-ink">Part {part}</div>
+                          <div className="text-[11px] text-muted tabular-nums mt-0.5">
+                            {data.mixQuizzes[part].length} soal · {manualDurationMin} mnt
+                          </div>
+                        </div>
+                        <span className="w-full py-1.5 rounded-full bg-subtle text-ink text-[11px] font-bold flex items-center justify-center gap-1">
+                          <span>Mulai</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Sub-tab 2: Kata Sulit */}
       {subTab === 'sulit' && (
@@ -1206,7 +1417,7 @@ export function SimulasiView({
                     </div>
                   </button>
                   {expanded && h.wrongItems.length > 0 && (
-                    <div className="px-3.5 pb-3.5 pt-2 border-t border-line space-y-2 bg-canvas/50">
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-line space-y-2 bg-subtle">
                       <div className="text-[11px] font-bold text-danger">
                         Pembahasan Soal Salah ({h.wrongItems.length})
                       </div>
@@ -1232,6 +1443,161 @@ export function SimulasiView({
           )}
         </div>
       )}
+
+      {/* Custom Bottom Sheet Package Picker (Replaces Native Android <select>) */}
+      {pickerOpen && (() => {
+        const officialCount = packageList.filter((p) => p.hasManual).length;
+        const autoCount = packageList.length - officialCount;
+        const doneCount = packageList.filter((p) => p.bestScore !== null).length;
+        const hasBothTypes = officialCount > 0 && autoCount > 0;
+        const filtered = packageList.filter((p) => {
+          if (sheetFilter === 'official') return p.hasManual;
+          if (sheetFilter === 'auto') return !p.hasManual;
+          if (sheetFilter === 'done') return p.bestScore !== null;
+          return true;
+        });
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/50 flex items-end justify-center"
+            onClick={() => setPickerOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilih paket simulasi"
+          >
+            <div
+              className="w-full max-w-lg max-h-[82vh] bg-surface rounded-t-3xl border-t border-line flex flex-col overflow-hidden safe-bottom"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="pt-2.5 flex justify-center">
+                <div className="w-10 h-1 rounded-full bg-line" />
+              </div>
+
+              <div className="px-4 pt-2 pb-3 border-b border-line flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold text-ink truncate">
+                    Pilih Paket Simulasi · {getDatasetLabel(datasetKey)}
+                  </div>
+                  <div className="text-[11px] text-muted tabular-nums">
+                    {packageList.length} paket tersedia · {doneCount} sudah dikerjakan
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(false)}
+                  aria-label="Tutup daftar paket"
+                  className="w-8 h-8 rounded-full border border-line bg-subtle flex items-center justify-center text-ink shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-4 py-2.5 border-b border-line flex items-center gap-1.5 overflow-x-auto">
+                {(
+                  [
+                    ['all', `Semua (${packageList.length})`],
+                    ...(hasBothTypes ? [['official', `Resmi (${officialCount})`] as const] : []),
+                    ...(hasBothTypes ? [['auto', `Otomatis (${autoCount})`] as const] : []),
+                    ['done', `Selesai (${doneCount})`],
+                  ] as Array<['all' | 'official' | 'auto' | 'done', string]>
+                ).map(([fid, label]) => {
+                  const active = sheetFilter === fid;
+                  return (
+                    <button
+                      key={fid}
+                      type="button"
+                      onClick={() => setSheetFilter(fid)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border transition shrink-0 ${
+                        active
+                          ? 'bg-navy text-navy-text border-navy'
+                          : 'bg-surface text-muted border-line'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-2">
+                {filtered.map((pkg) => {
+                  const isSelected = pkg.dayNum === selectedDay;
+                  return (
+                    <button
+                      key={pkg.dayNum}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDay(pkg.dayNum);
+                        setPickerOpen(false);
+                      }}
+                      className={`w-full p-3 rounded-[16px] border text-left flex items-center justify-between gap-2.5 transition active:scale-[0.99] ${
+                        isSelected
+                          ? 'bg-primary-soft border-primary'
+                          : 'bg-subtle border-line'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-9 h-9 rounded-xl text-xs font-extrabold tabular-nums flex items-center justify-center shrink-0 ${
+                            isSelected
+                              ? 'bg-navy text-navy-text'
+                              : pkg.bestScore !== null
+                                ? 'bg-success-soft text-success'
+                                : 'bg-surface border border-line text-ink'
+                          }`}
+                        >
+                          {pkg.shortBadge}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[13px] font-extrabold text-ink">
+                              {pkg.label}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold ${
+                                pkg.hasManual
+                                  ? 'bg-primary-soft text-accent'
+                                  : 'bg-surface text-muted border border-line'
+                              }`}
+                            >
+                              {pkg.hasManual ? 'Ujian Resmi' : 'Otomatis'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-muted tabular-nums mt-0.5">
+                            {pkg.qCount} soal · {pkg.durationMin} menit
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {pkg.bestScore !== null && (
+                          <span className="px-2 py-0.5 rounded-full bg-success-soft text-success text-[10.5px] font-extrabold tabular-nums">
+                            {pkg.bestScore}%
+                          </span>
+                        )}
+                        <span
+                          className={`w-6 h-6 rounded-full flex items-center justify-center border ${
+                            isSelected
+                              ? 'bg-primary border-primary text-white'
+                              : 'bg-surface border-line text-transparent'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+                {filtered.length === 0 && (
+                  <div className="py-8 text-center text-xs text-muted">
+                    Belum ada paket pada filter ini.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

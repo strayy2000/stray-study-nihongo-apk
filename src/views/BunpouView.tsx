@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   Search,
   Volume2,
   Eye,
   EyeOff,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   ChevronUp,
@@ -18,15 +20,27 @@ import type { BunpouDataset, BunpouQuizItem, JlptLevel, QuizHistoryItem } from '
 import { renderBunpouMarkup, stripHtml } from '../utils/format';
 import { speakJapanese } from '../services/tts';
 
+interface BunpouTargetScopeProp {
+  chapterNum: number;
+  grammarIds: number[];
+  label: string;
+  taskKey?: string;
+}
+
 interface BunpouViewProps {
   level: JlptLevel;
   data: BunpouDataset | null;
   selectedChapter: number | null;
   selectedGrammarId: number | null;
   ttsRate: 1.0 | 0.8;
+  targetScope?: BunpouTargetScopeProp | null;
+  scheduleDone?: Record<string, boolean>;
   onChangeLevel: (lv: JlptLevel) => void;
   onSelectChapter: (ch: number | null) => void;
   onSelectGrammar: (gid: number | null) => void;
+  onToggleTargetGrammarDone?: (grammarId: number) => void;
+  onCompleteTargetGrammarAndReturn?: (grammarId: number) => void;
+  onBackToTarget?: () => void;
   onSaveQuizHistory: (item: QuizHistoryItem) => void;
 }
 
@@ -105,9 +119,14 @@ export function BunpouView({
   selectedChapter,
   selectedGrammarId,
   ttsRate,
+  targetScope,
+  scheduleDone,
   onChangeLevel,
   onSelectChapter,
   onSelectGrammar,
+  onToggleTargetGrammarDone,
+  onCompleteTargetGrammarAndReturn,
+  onBackToTarget,
   onSaveQuizHistory,
 }: BunpouViewProps) {
   const [query, setQuery] = useState('');
@@ -245,6 +264,36 @@ export function BunpouView({
           }`
         : null;
 
+    const resolvedChapter =
+      activeChapter ||
+      chapters.find((c) => c.grammarIds.includes(activeGrammar.id)) ||
+      null;
+    const isScopedTarget = Boolean(
+      !fromQuizLabel && targetScope && targetScope.grammarIds.includes(activeGrammar.id)
+    );
+    const navIds =
+      isScopedTarget && targetScope
+        ? targetScope.grammarIds
+        : resolvedChapter?.grammarIds || [activeGrammar.id];
+    const currentNavIdx = navIds.indexOf(activeGrammar.id);
+    const prevGrammarId = currentNavIdx > 0 ? navIds[currentNavIdx - 1] : null;
+    const nextGrammarId =
+      currentNavIdx >= 0 && currentNavIdx < navIds.length - 1
+        ? navIds[currentNavIdx + 1]
+        : null;
+    const prevGrammar = prevGrammarId ? data?.grammars[String(prevGrammarId)] || null : null;
+    const nextGrammar = nextGrammarId ? data?.grammars[String(nextGrammarId)] || null : null;
+    const currentDone = Boolean(
+      isScopedTarget &&
+        targetScope?.taskKey &&
+        scheduleDone?.[`${targetScope.taskKey}_g${activeGrammar.id}`]
+    );
+
+    const goToGrammar = (gid: number) => {
+      onSelectGrammar(gid);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
     return (
       <div
         className={`px-[14px] pt-2 pb-6 space-y-3 ${showFg ? '' : 'nofg'} ${showAr ? '' : 'noar'}`}
@@ -285,10 +334,106 @@ export function BunpouView({
           </div>
         </div>
 
+        {/* Target Session Banner with clickable 3-pattern progress dots */}
+        {isScopedTarget && targetScope && (
+          <div className="rounded-[18px] p-3 border bg-[var(--hero-bg)] border-[var(--hero-border)] text-[var(--hero-ink)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {onBackToTarget && (
+                  <button
+                    type="button"
+                    onClick={onBackToTarget}
+                    className="px-2.5 py-1 rounded-full bg-[var(--hero-chip-bg)] text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 active:opacity-80"
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                    <span>Target</span>
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold leading-tight truncate">
+                    Pola {currentNavIdx + 1} / {navIds.length}
+                  </div>
+                  <div className="text-[10px] text-[var(--hero-muted)] truncate">
+                    {targetScope.label}
+                  </div>
+                </div>
+              </div>
+
+              {onToggleTargetGrammarDone && targetScope.taskKey && (
+                <button
+                  type="button"
+                  onClick={() => onToggleTargetGrammarDone(activeGrammar.id)}
+                  aria-pressed={currentDone}
+                  className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 transition active:scale-95 ${
+                    currentDone
+                      ? 'bg-emerald-500 text-white'
+                      : 'bg-[var(--hero-cta-bg)] text-[var(--hero-cta-ink)]'
+                  }`}
+                >
+                  <Check className="w-3 h-3 stroke-[3]" />
+                  <span>{currentDone ? 'Paham' : 'Tandai Paham'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {navIds.map((gid, i) => {
+                const isCur = gid === activeGrammar.id;
+                const isItemDone = Boolean(
+                  targetScope.taskKey && scheduleDone?.[`${targetScope.taskKey}_g${gid}`]
+                );
+                return (
+                  <button
+                    key={gid}
+                    type="button"
+                    onClick={() => goToGrammar(gid)}
+                    aria-label={`Buka pola ${i + 1} dari ${navIds.length}`}
+                    className={`flex-1 h-1.5 rounded-full transition ${
+                      isCur
+                        ? 'bg-[var(--hero-accent)]'
+                        : isItemDone
+                          ? 'bg-emerald-400'
+                          : 'bg-[var(--hero-track)]'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="ocean-card p-4 space-y-2">
-          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-primary-soft text-accent">
-            BUNPOU {level.toUpperCase()}
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-primary-soft text-accent">
+              BUNPOU {level.toUpperCase()}
+            </span>
+
+            {!fromQuizLabel && navIds.length > 1 && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={prevGrammarId === null}
+                  onClick={() => prevGrammarId !== null && goToGrammar(prevGrammarId)}
+                  aria-label="Pola sebelumnya"
+                  className="w-7 h-7 rounded-full border border-line bg-subtle flex items-center justify-center text-ink disabled:opacity-35"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[11px] font-bold text-muted tabular-nums px-1">
+                  {currentNavIdx + 1}/{navIds.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={nextGrammarId === null}
+                  onClick={() => nextGrammarId !== null && goToGrammar(nextGrammarId)}
+                  aria-label="Pola berikutnya"
+                  className="w-7 h-7 rounded-full border border-line bg-subtle flex items-center justify-center text-ink disabled:opacity-35"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
           <h2
             className="text-2xl font-extrabold text-ink leading-snug"
             dangerouslySetInnerHTML={{ __html: renderBunpouMarkup(activeGrammar.t) }}
@@ -364,15 +509,101 @@ export function BunpouView({
           </div>
         )}
 
-        {fromQuizLabel && (
+        {fromQuizLabel ? (
           <button
             type="button"
             onClick={returnFromGrammarToQuiz}
-            className="w-full py-3 rounded-2xl bg-primary text-white text-sm font-bold flex items-center justify-center gap-1.5"
+            className="w-full py-3 rounded-full bg-primary text-white text-sm font-bold flex items-center justify-center gap-1.5"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Kembali ke {fromQuizLabel}</span>
           </button>
+        ) : (
+          navIds.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={prevGrammarId === null}
+                onClick={() => prevGrammarId !== null && goToGrammar(prevGrammarId)}
+                className="rounded-[18px] px-3.5 py-3 bg-surface border border-line text-ink text-left transition active:scale-[0.98] disabled:opacity-40"
+              >
+                <div className="text-[10.5px] font-bold text-muted flex items-center gap-1">
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Sebelumnya</span>
+                </div>
+                <div className="text-xs font-extrabold truncate mt-0.5">
+                  {prevGrammar ? formatGrammarLabel(prevGrammar.t) : 'Awal daftar'}
+                </div>
+              </button>
+
+              {nextGrammarId !== null && nextGrammar ? (
+                <button
+                  type="button"
+                  onClick={() => goToGrammar(nextGrammarId)}
+                  className="rounded-[18px] px-3.5 py-3 bg-navy text-navy-text text-right shadow-sm transition active:scale-[0.98]"
+                >
+                  <div className="text-[10.5px] font-bold opacity-80 flex items-center justify-end gap-1">
+                    <span>Selanjutnya</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="text-xs font-extrabold truncate mt-0.5">
+                    {formatGrammarLabel(nextGrammar.t)}
+                  </div>
+                </button>
+              ) : isScopedTarget && onBackToTarget ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCompleteTargetGrammarAndReturn
+                      ? onCompleteTargetGrammarAndReturn(activeGrammar.id)
+                      : onBackToTarget()
+                  }
+                  className="rounded-[18px] px-3.5 py-3 bg-emerald-600 text-white text-right shadow-sm transition active:scale-[0.98]"
+                >
+                  <div className="text-[10.5px] font-bold opacity-90 flex items-center justify-end gap-1">
+                    <span>Selesai</span>
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  </div>
+                  <div className="text-xs font-extrabold truncate mt-0.5">
+                    Kembali ke Target
+                  </div>
+                </button>
+              ) : resolvedChapter && resolvedChapter.shortQuiz.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectGrammar(null);
+                    if (activeChapter?.num === resolvedChapter.num) {
+                      startQuiz('short');
+                    }
+                  }}
+                  className="rounded-[18px] px-3.5 py-3 bg-primary text-white text-right shadow-sm transition active:scale-[0.98]"
+                >
+                  <div className="text-[10.5px] font-bold opacity-90 flex items-center justify-end gap-1">
+                    <span>Lanjut</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="text-xs font-extrabold truncate mt-0.5">
+                    Kuis {resolvedChapter.label}
+                  </div>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSelectGrammar(null)}
+                  className="rounded-[18px] px-3.5 py-3 bg-primary text-white text-right shadow-sm transition active:scale-[0.98]"
+                >
+                  <div className="text-[10.5px] font-bold opacity-90 flex items-center justify-end gap-1">
+                    <span>Selesai</span>
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  </div>
+                  <div className="text-xs font-extrabold truncate mt-0.5">
+                    Daftar Pola
+                  </div>
+                </button>
+              )}
+            </div>
+          )
         )}
       </div>
     );
