@@ -11,8 +11,19 @@ import {
 
 export type ScheduleDayType = 'study' | 'review' | 'free';
 
+export interface KotobaSessionFilter {
+  day: number;
+  start: number;
+  end: number;
+  label: string;
+  time?: string;
+  taskKey?: string;
+  slotId?: string;
+  allSlotIds?: string[];
+}
+
 export type ScheduleAction =
-  | { kind: 'kotoba'; day: number }
+  | { kind: 'kotoba'; day: number; range?: Omit<KotobaSessionFilter, 'day'> }
   | { kind: 'flashcard-part'; day: number; part: 1 | 2 }
   | { kind: 'flashcard-day'; day: number }
   | { kind: 'flashcard-picker' }
@@ -694,7 +705,16 @@ export function buildWeeklySchedule(params: {
                 title: `Kotoba ${dayLabel} ${dispA} (no. ${dayAP1.start}–${dayAP1.end})`,
                 subtitle: `${dayAP1.count} kata baru · centang hijau yg sudah hafal`,
                 actionLabel: 'Buka',
-                action: { kind: 'kotoba' as const, day: dayA },
+                action: {
+                  kind: 'kotoba' as const,
+                  day: dayA,
+                  range: {
+                    start: dayAP1.start,
+                    end: dayAP1.end,
+                    label: `Target ${dayLabel} ${dispA}`,
+                    taskKey: makeKey(0, 'kt_a1'),
+                  },
+                },
                 wordRange: { start: dayAP1.start, end: dayAP1.end },
               },
               {
@@ -745,7 +765,16 @@ export function buildWeeklySchedule(params: {
                 title: `Kotoba ${dayLabel} ${dispA} (no. ${dayAP2.start}–${dayAP2.end})`,
                 subtitle: `${dayAP2.count} kata baru · ${dayLabel} ${dispA} tuntas!`,
                 actionLabel: 'Buka',
-                action: { kind: 'kotoba' as const, day: dayA },
+                action: {
+                  kind: 'kotoba' as const,
+                  day: dayA,
+                  range: {
+                    start: dayAP2.start,
+                    end: dayAP2.end,
+                    label: `Target ${dayLabel} ${dispA}`,
+                    taskKey: makeKey(1, 'kt_a2'),
+                  },
+                },
                 wordRange: { start: dayAP2.start, end: dayAP2.end },
               },
               {
@@ -842,7 +871,16 @@ export function buildWeeklySchedule(params: {
                 title: `Kotoba ${dayLabel} ${dispB} (no. ${dayBP1.start}–${dayBP1.end})`,
                 subtitle: `${dayBP1.count} kata baru · centang hijau yg sudah hafal`,
                 actionLabel: 'Buka',
-                action: { kind: 'kotoba' as const, day: dayB },
+                action: {
+                  kind: 'kotoba' as const,
+                  day: dayB,
+                  range: {
+                    start: dayBP1.start,
+                    end: dayBP1.end,
+                    label: `Target ${dayLabel} ${dispB}`,
+                    taskKey: makeKey(3, 'kt_b1'),
+                  },
+                },
                 wordRange: { start: dayBP1.start, end: dayBP1.end },
               },
               {
@@ -905,7 +943,16 @@ export function buildWeeklySchedule(params: {
                 title: `Kotoba ${dayLabel} ${dispB} (no. ${dayBP2.start}–${dayBP2.end})`,
                 subtitle: `${dayBP2.count} kata baru · ${dayLabel} ${dispB} tuntas!`,
                 actionLabel: 'Buka',
-                action: { kind: 'kotoba' as const, day: dayB },
+                action: {
+                  kind: 'kotoba' as const,
+                  day: dayB,
+                  range: {
+                    start: dayBP2.start,
+                    end: dayBP2.end,
+                    label: `Target ${dayLabel} ${dispB}`,
+                    taskKey: makeKey(4, 'kt_b2'),
+                  },
+                },
                 wordRange: { start: dayBP2.start, end: dayBP2.end },
               },
               {

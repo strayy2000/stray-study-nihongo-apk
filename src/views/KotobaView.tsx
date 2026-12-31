@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Volume2, Check, Search, Layers, ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowLeft, Volume2, Check, Search, Layers, ChevronDown, ChevronUp } from 'lucide-react';
 import type { DatasetKey, KotobaDataset, KotobaWord } from '../types';
+import type { KotobaSessionFilter } from '../services/studySchedule';
 import { speakJapanese } from '../services/tts';
 
 interface KotobaViewProps {
@@ -10,11 +11,17 @@ interface KotobaViewProps {
   learnedMap: Record<string, number[]>;
   difficultKeys: Set<string>;
   ttsRate: 1.0 | 0.8;
+  sessionFilter?: KotobaSessionFilter | null;
+  isSessionDone?: boolean;
   onChangeDay: (d: number) => void;
   onToggleLearned: (day: number, no: number) => void;
   /** Clicking a vocabulary row MUST open flashcard directly on BACK SIDE (contoh kalimat)! */
   onOpenWordExamples: (words: KotobaWord[], index: number, day: number) => void;
   onOpenDayFlashcard: (words: KotobaWord[], day: number) => void;
+  onOpenSessionFlashcard?: (words: KotobaWord[], day: number, title: string, part: 1 | 2) => void;
+  onClearSessionFilter?: () => void;
+  onBackToTarget?: () => void;
+  onToggleSessionDone?: () => void;
   onOpenGlobalSearch: () => void;
 }
 
@@ -25,10 +32,16 @@ export function KotobaView({
   learnedMap,
   difficultKeys,
   ttsRate,
+  sessionFilter,
+  isSessionDone = false,
   onChangeDay,
   onToggleLearned,
   onOpenWordExamples,
   onOpenDayFlashcard,
+  onOpenSessionFlashcard,
+  onClearSessionFilter,
+  onBackToTarget,
+  onToggleSessionDone,
   onOpenGlobalSearch,
 }: KotobaViewProps) {
   const [localQuery, setLocalQuery] = useState('');
@@ -52,34 +65,66 @@ export function KotobaView({
     [data, selectedDay]
   );
 
+  const hasSessionFilter = Boolean(sessionFilter && sessionFilter.day === selectedDay);
+
+  const activeWords = useMemo(() => {
+    if (hasSessionFilter && sessionFilter) {
+      return dayWords.filter(
+        (w) => w.no >= sessionFilter.start && w.no <= sessionFilter.end
+      );
+    }
+    return dayWords;
+  }, [dayWords, hasSessionFilter, sessionFilter]);
+
   const learnedSet = useMemo(
     () => new Set(learnedMap[String(selectedDay)] || []),
     [learnedMap, selectedDay]
   );
 
+  const scopedLearnedCount = useMemo(
+    () => activeWords.reduce((acc, w) => acc + (learnedSet.has(w.no) ? 1 : 0), 0),
+    [activeWords, learnedSet]
+  );
+
   const unlearnedWords = useMemo(
-    () => dayWords.filter((w) => !learnedSet.has(w.no)).sort((a, b) => a.no - b.no),
-    [dayWords, learnedSet]
+    () => activeWords.filter((w) => !learnedSet.has(w.no)).sort((a, b) => a.no - b.no),
+    [activeWords, learnedSet]
   );
 
   const filteredWords = useMemo(() => {
     const q = localQuery.trim().toLowerCase();
-    if (!q) return dayWords;
-    return dayWords.filter(
+    if (!q) return activeWords;
+    return activeWords.filter(
       (w) =>
         String(w.no).includes(q) ||
         w.word.toLowerCase().includes(q) ||
         w.reading.toLowerCase().includes(q) ||
         w.meaning.toLowerCase().includes(q)
     );
-  }, [dayWords, localQuery]);
+  }, [activeWords, localQuery]);
 
-  const pct = dayWords.length > 0 ? Math.round((learnedSet.size / dayWords.length) * 100) : 0;
+  const pct =
+    activeWords.length > 0 ? Math.round((scopedLearnedCount / activeWords.length) * 100) : 0;
   const dayTitle = `${data?.dayLabel || 'Hari'} ${selectedDay + (data?.dayOffset || 0)}`;
 
   function openExamples(wordNo: number) {
-    const idx = dayWords.findIndex((x) => x.no === wordNo);
-    onOpenWordExamples(dayWords, Math.max(0, idx), selectedDay);
+    const idx = activeWords.findIndex((x) => x.no === wordNo);
+    onOpenWordExamples(activeWords, Math.max(0, idx), selectedDay);
+  }
+
+  function handleFlashcardClick() {
+    if (hasSessionFilter && sessionFilter && onOpenSessionFlashcard) {
+      const cut = Math.ceil(Math.max(1, dayWords.length) / 2);
+      const part: 1 | 2 = sessionFilter.start <= cut ? 1 : 2;
+      onOpenSessionFlashcard(
+        activeWords,
+        selectedDay,
+        `${dayTitle} · ${sessionFilter.label} (${sessionFilter.start}–${sessionFilter.end})`,
+        part
+      );
+      return;
+    }
+    onOpenDayFlashcard(dayWords, selectedDay);
   }
 
   function toggleRowReveal(wordNo: number) {
@@ -88,12 +133,68 @@ export function KotobaView({
 
   return (
     <div className="px-[14px] pt-2 pb-6 space-y-3">
+      {/* Session Filter Banner (when opened from Target Jadwal) */}
+      {hasSessionFilter && sessionFilter && (
+        <div className="rounded-[18px] p-3.5 border bg-[var(--hero-bg)] border-[var(--hero-border)] text-[var(--hero-ink)] space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--hero-accent)]">
+                Target Harian · {activeWords.length} Kata
+              </div>
+              <div className="text-sm font-extrabold leading-tight mt-0.5 truncate">
+                {sessionFilter.label} · No. {sessionFilter.start}–{sessionFilter.end}
+                {sessionFilter.time ? ` · ${sessionFilter.time}` : ''}
+              </div>
+            </div>
+            {onBackToTarget && (
+              <button
+                type="button"
+                onClick={onBackToTarget}
+                className="px-2.5 py-1 rounded-full bg-[var(--hero-chip-bg)] text-[var(--hero-ink)] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 active:opacity-80"
+              >
+                <ArrowLeft className="w-3 h-3" />
+                <span>Target</span>
+              </button>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/15 flex-wrap">
+            {sessionFilter.taskKey && onToggleSessionDone ? (
+              <button
+                type="button"
+                onClick={onToggleSessionDone}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition active:scale-95 ${
+                  isSessionDone
+                    ? 'bg-emerald-500 text-white'
+                    : 'bg-[var(--hero-cta-bg)] text-[var(--hero-cta-ink)]'
+                }`}
+              >
+                <Check className="w-3 h-3 stroke-[3]" />
+                <span>{isSessionDone ? 'Sesi Selesai' : 'Tandai Selesai'}</span>
+              </button>
+            ) : (
+              <span className="text-[11px] text-[var(--hero-muted)]">
+                Fokus {activeWords.length} kata sesuai jadwal
+              </span>
+            )}
+            {onClearSessionFilter && (
+              <button
+                type="button"
+                onClick={onClearSessionFilter}
+                className="px-2.5 py-1 rounded-full bg-[var(--hero-chip-bg)] text-[var(--hero-ink)] text-[11px] font-semibold active:opacity-80 whitespace-nowrap"
+              >
+                Lihat semua ({dayWords.length})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 1. Section Header Row */}
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-xl font-extrabold text-ink leading-tight">{dayTitle}</h2>
         <button
           type="button"
-          onClick={() => onOpenDayFlashcard(dayWords, selectedDay)}
+          onClick={handleFlashcardClick}
           className="px-3.5 py-2 rounded-full bg-primary text-white text-xs font-bold flex items-center gap-1.5 shrink-0 active:scale-[0.98] transition shadow-sm"
         >
           <Layers className="w-3.5 h-3.5" />
@@ -135,9 +236,11 @@ export function KotobaView({
       <div className="ocean-card p-4 space-y-2.5">
         <div className="flex items-baseline gap-2 flex-wrap">
           <strong className="text-[26px] font-extrabold text-ink tabular-nums leading-none">
-            {learnedSet.size} / {dayWords.length}
+            {scopedLearnedCount} / {activeWords.length}
           </strong>
-          <span className="text-xs font-medium text-muted">kosakata sudah hafal</span>
+          <span className="text-xs font-medium text-muted">
+            {hasSessionFilter ? 'kosakata sesi ini sudah hafal' : 'kosakata sudah hafal'}
+          </span>
         </div>
         <div className="h-2.5 rounded-full bg-subtle overflow-hidden">
           <div
@@ -216,7 +319,9 @@ export function KotobaView({
           <div className="border-t border-line">
             {unlearnedWords.length === 0 ? (
               <div className="px-4 py-4 text-xs text-muted text-center">
-                Semua kosakata {dayTitle} sudah dihafal.
+                {hasSessionFilter
+                  ? 'Semua kosakata sesi ini sudah dihafal.'
+                  : `Semua kosakata ${dayTitle} sudah dihafal.`}
               </div>
             ) : (
               <div className="max-h-[300px] overflow-y-auto divide-y divide-line">

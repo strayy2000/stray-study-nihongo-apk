@@ -59,7 +59,7 @@ import {
   calcDaysLeft,
   getTodayIso,
 } from './services/jlptTarget';
-import type { ScheduleAction } from './services/studySchedule';
+import type { KotobaSessionFilter, ScheduleAction } from './services/studySchedule';
 import { syncDailyReminder } from './services/notifications';
 import { HomeView } from './views/HomeView';
 import { KotobaView } from './views/KotobaView';
@@ -93,6 +93,7 @@ export function App() {
   const [level, setLevel] = useState<JlptLevel>('n2');
   const [n4Mode, setN4Mode] = useState<N4Mode>('minna');
   const [selectedDay, setSelectedDay] = useState(1);
+  const [kotobaSessionFilter, setKotobaSessionFilter] = useState<KotobaSessionFilter | null>(null);
   const [bunpouChapter, setBunpouChapter] = useState<number | null>(null);
   const [bunpouGrammarId, setBunpouGrammarId] = useState<number | null>(null);
   const [simSubTab, setSimSubTab] = useState<'ujian' | 'sulit' | 'riwayat'>('ujian');
@@ -441,6 +442,11 @@ export function App() {
   const targetStats = wordStatsByLevel[userData.targetJlpt.level];
   const todayIso = getTodayIso();
   const todayLearnedCount = userData.dailyLearned[todayIso] || 0;
+  const dailySessionWords = useMemo(() => {
+    const enabled = (userData.settings.reminderSessions || []).filter((s) => s.enabled);
+    const sum = enabled.reduce((acc, s) => acc + s.words, 0);
+    return sum > 0 ? sum : 50;
+  }, [userData.settings.reminderSessions]);
 
   const difficultKeys = useMemo(
     () => new Set(Object.keys(userData.difficultWords)),
@@ -488,13 +494,64 @@ export function App() {
       saveLocalLearned(dk, currentUser, nextDatasetMap);
 
       if (nextVal) {
-        updateUserData((prev) => ({
-          ...prev,
-          dailyLearned: {
+        const matchFilter =
+          kotobaSessionFilter &&
+          dk === datasetKey &&
+          day === kotobaSessionFilter.day &&
+          no >= kotobaSessionFilter.start &&
+          no <= kotobaSessionFilter.end &&
+          Boolean(kotobaSessionFilter.taskKey);
+
+        let autoCompleteLabel = '';
+        let autoCompleteCount = 0;
+        let autoTaskKey = '';
+        let autoSlotId: string | undefined;
+        let autoAllSlotIds: string[] | undefined;
+
+        if (matchFilter && kotobaSessionFilter?.taskKey) {
+          const sliceWords = (kotobaCache.current[dk]?.days[String(day)] || []).filter(
+            (w) => w.no >= kotobaSessionFilter.start && w.no <= kotobaSessionFilter.end
+          );
+          const allSliceLearned =
+            sliceWords.length > 0 && sliceWords.every((w) => updatedDayArr.includes(w.no));
+          const alreadyDone = Boolean(
+            kotobaSessionFilter.slotId
+              ? userData.scheduleDone?.[`${kotobaSessionFilter.taskKey}_${kotobaSessionFilter.slotId}`]
+              : userData.scheduleDone?.[kotobaSessionFilter.taskKey]
+          );
+          if (allSliceLearned && !alreadyDone) {
+            autoCompleteLabel = kotobaSessionFilter.label;
+            autoCompleteCount = sliceWords.length;
+            autoTaskKey = kotobaSessionFilter.taskKey;
+            autoSlotId = kotobaSessionFilter.slotId;
+            autoAllSlotIds = kotobaSessionFilter.allSlotIds;
+          }
+        }
+
+        updateUserData((prev) => {
+          const nextDaily = {
             ...prev.dailyLearned,
             [getTodayIso()]: (prev.dailyLearned[getTodayIso()] || 0) + 1,
-          },
-        }));
+          };
+          if (!autoTaskKey) {
+            return { ...prev, dailyLearned: nextDaily };
+          }
+          const nextSchedule = { ...(prev.scheduleDone || {}) };
+          if (autoSlotId && autoAllSlotIds) {
+            nextSchedule[`${autoTaskKey}_${autoSlotId}`] = true;
+            const allDone =
+              autoAllSlotIds.length > 0 &&
+              autoAllSlotIds.every((id) => Boolean(nextSchedule[`${autoTaskKey}_${id}`]));
+            if (allDone) nextSchedule[autoTaskKey] = true;
+          } else {
+            nextSchedule[autoTaskKey] = true;
+          }
+          return { ...prev, dailyLearned: nextDaily, scheduleDone: nextSchedule };
+        });
+
+        if (autoTaskKey) {
+          showToast(`${autoCompleteLabel} (${autoCompleteCount} kata) selesai! ✓`);
+        }
       }
 
       if (currentUser) {
@@ -504,7 +561,7 @@ export function App() {
         });
       }
     },
-    [learnedMaps, currentUser, updateUserData, showToast]
+    [learnedMaps, currentUser, updateUserData, showToast, kotobaSessionFilter, datasetKey, userData.scheduleDone]
   );
 
   const markDifficult = useCallback(
@@ -757,8 +814,10 @@ export function App() {
       if (action.kind === 'kotoba') {
         await loadKotobaDataset(targetDatasetKey);
         setSelectedDay(action.day);
+        setKotobaSessionFilter(action.range ? { day: action.day, ...action.range } : null);
         setMode('kotoba');
         setActiveTab('kotoba');
+        window.scrollTo({ top: 0, behavior: 'auto' });
       } else if (action.kind === 'flashcard-part') {
         const ds = await loadKotobaDataset(targetDatasetKey);
         if (!ds) return;
@@ -924,6 +983,7 @@ export function App() {
         0,
         words.findIndex((w) => w.no === no)
       );
+      setKotobaSessionFilter(null);
       setShowSearchModal(false);
       setFlashcardState({
         dataset: dk,
@@ -970,58 +1030,70 @@ export function App() {
     });
   }, [userData.difficultWords, loadKotobaDataset]);
 
+  const isActiveKotobaSessionDone = Boolean(
+    kotobaSessionFilter?.taskKey &&
+      (kotobaSessionFilter.slotId
+        ? userData.scheduleDone?.[`${kotobaSessionFilter.taskKey}_${kotobaSessionFilter.slotId}`]
+        : userData.scheduleDone?.[kotobaSessionFilter.taskKey])
+  );
+
   // Dynamic header title
   const headerTitle =
     activeTab === 'target'
       ? 'TARGET JLPT'
-      : activeTab === 'bunpou' || mode === 'bunpou'
-        ? `BUNPOU ${level.toUpperCase()}`
-        : `KOTOBA ${level.toUpperCase()}`;
+      : activeTab === 'simulasi'
+        ? `SIMULASI ${level.toUpperCase()}`
+        : activeTab === 'bunpou' || mode === 'bunpou'
+          ? `BUNPOU ${level.toUpperCase()}`
+          : `KOTOBA ${level.toUpperCase()}`;
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-[var(--ink-body)]">
       {/* Top App Bar */}
-      <header className="sticky top-0 z-30 bg-canvas/95 backdrop-blur-sm px-[14px] pt-3 pb-2 safe-top flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-30 bg-canvas border-b border-line px-[14px] pt-3 pb-2 safe-top flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <h1 className="text-[22px] font-extrabold text-ink leading-tight tracking-tight truncate">
+          <h1 className="text-[19px] font-bold text-ink leading-tight tracking-[-0.02em] truncate">
             {headerTitle}
           </h1>
-          <p className="text-xs text-muted leading-tight">Stray Study Nihongo</p>
+          <p className="text-[11px] text-muted leading-tight truncate">
+            {currentUser ? `Halo, ${getAccountLabel(currentUser)} · Stray Study` : 'Stray Study Nihongo'}
+          </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowSearchModal(true)}
-            className="w-9 h-9 rounded-full flex items-center justify-center bg-surface border border-line text-ink"
+            className="w-8 h-8 rounded-full flex items-center justify-center bg-surface border border-line text-ink active:scale-95 transition"
             aria-label="Pencarian global"
           >
-            <Search className="w-[18px] h-[18px]" />
+            <Search className="w-[16px] h-[16px]" strokeWidth={2} />
           </button>
           <button
             type="button"
             onClick={() => (currentUser ? syncAllFromCloud(currentUser) : setShowSettingsModal(true))}
-            className="w-9 h-9 rounded-full flex items-center justify-center bg-surface border border-line text-ink"
+            className="w-8 h-8 rounded-full flex items-center justify-center bg-surface border border-line text-ink active:scale-95 transition"
             aria-label="Status sinkronisasi cloud"
           >
             <Cloud
-              className={`w-[18px] h-[18px] ${
+              className={`w-[16px] h-[16px] ${
                 currentUser ? 'text-primary' : 'text-muted'
               } ${isSyncing ? 'animate-pulse' : ''}`}
+              strokeWidth={2}
             />
           </button>
           <button
             type="button"
             onClick={() => setShowSettingsModal(true)}
-            className="w-9 h-9 rounded-full flex items-center justify-center bg-navy text-navy-text text-xs font-bold border border-line"
+            className="w-8 h-8 rounded-full flex items-center justify-center bg-navy text-navy-text text-[11px] font-bold active:scale-95 transition"
             aria-label="Akun dan pengaturan"
           >
-            {currentUser ? getAccountLabel(currentUser).slice(0, 2).toUpperCase() : <User className="w-[18px] h-[18px]" />}
+            {currentUser ? getAccountLabel(currentUser).slice(0, 2).toUpperCase() : <User className="w-[16px] h-[16px]" strokeWidth={2} />}
           </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 pb-[76px]">
+      <main className="flex-1 pb-[92px]">
         {activeTab === 'beranda' && (
           <HomeView
             mode={mode}
@@ -1034,6 +1106,7 @@ export function App() {
             targetConfig={userData.targetJlpt}
             targetStats={targetStats}
             todayLearnedCount={todayLearnedCount}
+            dailySessionWords={dailySessionWords}
             flashcardMasteredCount={flashcardMasteredCount}
             difficultCount={Object.keys(userData.difficultWords).length}
             historyCount={userData.quizHistory.length}
@@ -1041,12 +1114,14 @@ export function App() {
             onChangeLevel={(lv) => {
               setLevel(lv);
               setSelectedDay(1);
+              setKotobaSessionFilter(null);
               setBunpouChapter(null);
               setBunpouGrammarId(null);
             }}
             onChangeN4Mode={(m) => {
               setN4Mode(m);
               setSelectedDay(1);
+              setKotobaSessionFilter(null);
             }}
             onLockedTap={(lv) =>
               showToast(`Materi ${lv} belum dibuat — segera hadir!`)
@@ -1058,6 +1133,7 @@ export function App() {
             }}
             onOpenDay={(dNum) => {
               setSelectedDay(dNum);
+              setKotobaSessionFilter(null);
               setMode('kotoba');
               setActiveTab('kotoba');
             }}
@@ -1086,7 +1162,12 @@ export function App() {
             learnedMap={activeLearned}
             difficultKeys={difficultKeys}
             ttsRate={userData.settings.ttsRate}
-            onChangeDay={(d) => setSelectedDay(d)}
+            sessionFilter={kotobaSessionFilter}
+            isSessionDone={isActiveKotobaSessionDone}
+            onChangeDay={(d) => {
+              setSelectedDay(d);
+              setKotobaSessionFilter(null);
+            }}
             onToggleLearned={(day, no) => toggleLearned(datasetKey, day, no)}
             onOpenWordExamples={(words, idx, day) =>
               setFlashcardState({
@@ -1103,6 +1184,39 @@ export function App() {
             onOpenDayFlashcard={(_words, day) => {
               setFlashcardDashboardDay(day);
               setShowFlashcardDashboard(true);
+            }}
+            onOpenSessionFlashcard={(words, day, title, part) => {
+              if (!words.length) return;
+              const progress = flashcardMapsRef.current[datasetKey] || {};
+              const startIdx = Math.max(0, findNextDueIndex(words, progress, day, part));
+              setFlashcardState({
+                dataset: datasetKey,
+                day,
+                words,
+                initialIndex: startIdx,
+                initialFlipped: false,
+                title: `${level.toUpperCase()} · ${title}`,
+                srsMode: true,
+                part,
+              });
+            }}
+            onClearSessionFilter={() => setKotobaSessionFilter(null)}
+            onBackToTarget={() => {
+              setTargetSubTab('jadwal');
+              setTargetSubTabReqKey((k) => k + 1);
+              setActiveTab('target');
+            }}
+            onToggleSessionDone={() => {
+              if (!kotobaSessionFilter?.taskKey) return;
+              if (kotobaSessionFilter.slotId && kotobaSessionFilter.allSlotIds) {
+                handleToggleKotobaSession(
+                  kotobaSessionFilter.taskKey,
+                  kotobaSessionFilter.slotId,
+                  kotobaSessionFilter.allSlotIds
+                );
+              } else {
+                handleToggleScheduleTask(kotobaSessionFilter.taskKey);
+              }
             }}
             onOpenGlobalSearch={() => setShowSearchModal(true)}
           />
@@ -1200,7 +1314,7 @@ export function App() {
               setActiveTab('target');
             }}
             aria-label="Timer belajar sedang berjalan"
-            className="fixed bottom-[72px] right-3 z-30 px-3 py-1.5 rounded-full bg-navy text-navy-text shadow-lg border border-line flex items-center gap-1.5 text-xs font-extrabold tabular-nums active:scale-95 transition"
+            className="fixed bottom-[84px] right-3 z-30 px-3 py-1.5 rounded-full bg-navy text-navy-text shadow-lg border border-line flex items-center gap-1.5 text-xs font-extrabold tabular-nums active:scale-95 transition"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             <span>
@@ -1211,49 +1325,52 @@ export function App() {
         );
       })()}
 
-      {/* Edge-to-Edge Flat Material 3 Bottom Navigation Bar */}
+      {/* Dribbble Floating Rounded Pill Bottom Dock */}
       <nav
-        className="fixed bottom-0 left-0 right-0 z-30 bg-surface border-t border-line safe-bottom"
+        className="fixed bottom-0 left-0 right-0 z-30 pointer-events-none px-2.5 pb-[max(8px,env(safe-area-inset-bottom))]"
         aria-label="Navigasi utama"
       >
-        <div className="grid grid-cols-5 h-[62px]">
-          {(
-            [
-              ['beranda', 'Beranda', Home],
-              ['kotoba', 'Kotoba', BookOpen],
-              ['bunpou', 'Bunpou', Languages],
-              ['simulasi', 'Simulasi', Trophy],
-              ['target', 'Target', Target],
-            ] as const
-          ).map(([id, label, Icon]) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  if (id === 'simulasi') setSimSubTab('ujian');
-                  setActiveTab(id);
-                }}
-                className="flex flex-col items-center justify-center gap-0.5 min-w-0"
-              >
-                <span
-                  className={`px-3 py-1 rounded-full transition ${
-                    active ? 'bg-primary-soft text-ink' : 'text-muted'
+        <div className="pointer-events-auto mx-auto max-w-[460px] rounded-[24px] p-1.5 border bg-[var(--dock-bg)] border-[var(--dock-border)] shadow-[var(--dock-shadow)]">
+          <div className="grid grid-cols-5 gap-0.5 h-[54px]">
+            {(
+              [
+                ['beranda', 'Beranda', Home],
+                ['kotoba', 'Kotoba', BookOpen],
+                ['bunpou', 'Bunpou', Languages],
+                ['simulasi', 'Simulasi', Trophy],
+                ['target', 'Target', Target],
+              ] as const
+            ).map(([id, label, Icon]) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    if (id === 'simulasi') setSimSubTab('ujian');
+                    setActiveTab(id);
+                  }}
+                  className={`rounded-[18px] flex flex-col items-center justify-center gap-0.5 min-w-0 transition-all active:scale-95 ${
+                    active
+                      ? 'bg-[var(--dock-active-bg)] text-[var(--dock-active-ink)]'
+                      : 'text-muted hover:text-ink'
                   }`}
                 >
-                  <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
-                </span>
-                <span
-                  className={`text-[10.5px] leading-none whitespace-nowrap ${
-                    active ? 'font-bold text-ink' : 'font-medium text-muted'
-                  }`}
-                >
-                  {label}
-                </span>
-              </button>
-            );
-          })}
+                  <Icon
+                    className="w-[18px] h-[18px] shrink-0"
+                    strokeWidth={active ? 2.2 : 1.8}
+                  />
+                  <span
+                    className={`text-[10px] leading-none whitespace-nowrap ${
+                      active ? 'font-bold' : 'font-medium'
+                    }`}
+                  >
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </nav>
 
